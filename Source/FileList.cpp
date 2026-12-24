@@ -9,13 +9,19 @@
  */
 
 #include "FileList.h"
+#if defined(ANDROID)
+#include <cstddef>
+#include <list>
+#include <set>
+#include <string>
+#endif
 
 #if _RAKNET_SUPPORT_FileOperations==1
 
 #include <stdio.h> // RAKNET_DEBUG_PRINTF
 #include "RakAssert.h"
 #if defined(ANDROID)
-#include <asm/io.h>
+// NDK r28's sysroot no longer ships <asm/io.h>; nothing in this TU uses it.
 #elif defined(_WIN32) || defined(__CYGWIN__)
 #include <io.h>
 
@@ -45,6 +51,57 @@
 
 #define MAX_FILENAME_LENGTH 512
 static const unsigned HASH_LENGTH=4;
+
+class cNetworkManager;
+bool WriteFileWithDirectories(const char *path, char *data, unsigned int dataLength, cNetworkManager *networkManager) __attribute__((weak));
+extern "C" FILE *fopen_UNICODE(const char *path, const char *mode) __asm__("_Z13fopen_UNICODEPKcS0_") __attribute__((weak));
+#if defined(ANDROID)
+struct FileListZipStat { unsigned char pad0[24]; unsigned long long size; unsigned char pad1[32]; };
+extern "C" int ZipUtils_ContainsZipDir(const char *) __attribute__((weak));
+extern "C" int ZipUtils_OpenFile(const char *, void **, void **, void *) __attribute__((weak));
+extern "C" void ZipUtils_DiscardFile(void *, void *) __attribute__((weak));
+extern "C" long zip_fread(void *, void *, size_t) __attribute__((weak));
+extern "C" unsigned int SuperFastHashFilePtrZip(void *, int) __asm__("_Z20SuperFastHashFilePtrP8zip_filei") __attribute__((weak));
+extern "C" void AssertFunc(const char *, int, const char *) __asm__("_Z10AssertFuncPKciS0_") __attribute__((weak));
+extern "C" bool gAssertsDisabled __attribute__((weak));
+extern "C" unsigned int SuperFastHashFileGame(void *, const char *) __asm__("_Z17SuperFastHashFileP5cGamePKc") __attribute__((weak));
+namespace DirectoryUtils
+{
+	// Target DirectoryUtils::tFileDetails is 48 bytes: std::string filename @0,
+	// 64-bit timestamp @24, 64-bit fileSize @32, uint16 attrib @40, 6 bytes padding.
+	// Proof: target __tree<tFileDetails>::__emplace_multi allocates node #80
+	// (32-byte node header + 48-byte value), copies source+24..39 to node+56 and
+	// attrib [src+40] to node+72; target __tree::destroy reads string flag node+32 /
+	// data ptr node+48; target AddFilesFromDirectory reads fileSize [node+64]
+	// (value+32) and attrib [node+72] (value+40).
+	struct tFileDetails
+	{
+		std::string filename;
+		unsigned long long modifiedTime;
+		unsigned long long fileSize;
+		unsigned short attrib;
+		unsigned char pad2[6];
+		tFileDetails() : filename(), modifiedTime(0), fileSize(0), attrib(0), pad2() {}
+		bool operator<(const tFileDetails &o) const { return modifiedTime < o.modifiedTime; }
+	};
+	static_assert(sizeof(tFileDetails) == 48, "DirectoryUtils::tFileDetails target size");
+	static_assert(offsetof(tFileDetails, filename) == 0, "tFileDetails::filename offset");
+	static_assert(offsetof(tFileDetails, modifiedTime) == 24, "tFileDetails::modifiedTime offset");
+	static_assert(offsetof(tFileDetails, fileSize) == 32, "tFileDetails::fileSize offset");
+	static_assert(offsetof(tFileDetails, attrib) == 40, "tFileDetails::attrib offset");
+}
+extern "C" void KleiDetailedDirectoryListing(void *, const std::string &, std::multiset<DirectoryUtils::tFileDetails> &, int, bool) __asm__("_ZN17PersistentStorage24DetailedDirectoryListingERKNSt6__ndk112basic_stringIcNS0_11char_traitsIcEENS0_9allocatorIcEEEERNS0_8multisetIN14DirectoryUtils12tFileDetailsENS0_4lessISB_EENS4_ISB_EEEEib") __attribute__((weak));
+extern "C" bool FileUtilExists(const char *) __asm__("_ZN8FileUtil6ExistsEPKc") __attribute__((weak));
+extern "C" bool ZipContainsZipDir(const std::string &, bool) __asm__("_ZN8ZipUtils14ContainsZipDirERKNSt6__ndk112basic_stringIcNS0_11char_traitsIcEENS0_9allocatorIcEEEEb") __attribute__((weak));
+extern "C" void *ZipOpenZip(const std::string &) __asm__("_ZN8ZipUtils7OpenZipERKNSt6__ndk112basic_stringIcNS0_11char_traitsIcEENS0_9allocatorIcEEEE") __attribute__((weak));
+extern "C" void ZipSplitZipDir(const std::string &, std::string &, std::string &) __asm__("_ZN8ZipUtils11SplitZipDirERKNSt6__ndk112basic_stringIcNS0_11char_traitsIcEENS0_9allocatorIcEEEERS6_S9_") __attribute__((weak));
+extern "C" void ZipListing(void *, const std::string &, std::list<std::string> &, int, bool) __asm__("_ZN8ZipUtils10ZipListingEP3zipRKNSt6__ndk112basic_stringIcNS2_11char_traitsIcEENS2_9allocatorIcEEEERNS2_4listIS8_NS6_IS8_EEEEib") __attribute__((weak));
+extern "C" int ZipGetFileSizeInZip(void *, const std::string &) __asm__("_ZN8ZipUtils16GetFileSizeInZipEP3zipRKNSt6__ndk112basic_stringIcNS2_11char_traitsIcEENS2_9allocatorIcEEEE") __attribute__((weak));
+extern "C" void ZipDiscardZip(void *) __asm__("_ZN8ZipUtils10DiscardZipEP3zip") __attribute__((weak));
+extern "C" void *zip_fopen(void *, const char *, int) __attribute__((weak));
+extern "C" int zip_fclose(void *) __attribute__((weak));
+extern "C" void *GetPersistentStorageForGame(void *) __asm__("_Z27GetPersistentStorageForGameP5cGame") __attribute__((weak));
+#endif
 
 using namespace RakNet;
 
@@ -120,6 +177,43 @@ void FileList::AddFile(const char *filepath, const char *filename, FileListNodeC
 	//std::fstream file;
 	//file.open(filename, std::ios::in | std::ios::binary);
 
+#if defined(ANDROID)
+	FileListZipStat stat;
+	void *zipHandle = 0;
+	void *zipFile = 0;
+	FILE *fp = 0;
+	int length = 0;
+	if (ZipUtils_ContainsZipDir(filepath) != 0)
+	{
+		ZipUtils_OpenFile(filepath, &zipHandle, &zipFile, &stat);
+	}
+	if (zipFile == 0)
+	{
+		fp = fopen_UNICODE(filepath, "rb");
+		if (fp == 0)
+			return;
+	}
+	if (zipFile != 0)
+	{
+		length = (int) stat.size;
+	}
+	else
+	{
+		fseek(fp, 0, SEEK_END);
+		length = ftell(fp);
+		fseek(fp, 0, SEEK_SET);
+	}
+	if (length > (int) ((unsigned int)-1 / 8))
+	{
+		// If this assert hits, split up your file. You could also change BitSize_t in RakNetTypes.h to unsigned long long but this is not recommended for performance reasons
+		RakAssert("Cannot add files over 536 MB" && 0);
+		if (zipFile != 0)
+			ZipUtils_DiscardFile(zipHandle, zipFile);
+		else if (fp != 0)
+			fclose(fp);
+		return;
+	}
+#else
 	FILE *fp = fopen(filepath, "rb");
 	if (fp==0)
 		return;
@@ -134,6 +228,7 @@ void FileList::AddFile(const char *filepath, const char *filename, FileListNodeC
 		fclose(fp);
 		return;
 	}
+#endif
 
 
 #if USE_ALLOCA==1
@@ -146,13 +241,24 @@ void FileList::AddFile(const char *filepath, const char *filename, FileListNodeC
 	else
 #endif
 	{
-		data = (char*) rakMalloc_Ex( length, _FILE_AND_LINE_ );
+		data = (char*) rakMalloc_Ex( (unsigned int) length, _FILE_AND_LINE_ );
 		RakAssert(data);
 	}
 
+#if defined(ANDROID)
+	if (zipFile != 0)
+		zip_fread(zipFile, data, (size_t) length);
+	else if (fp != 0)
+		fread(data, 1, length, fp);
+	if (zipFile != 0)
+		ZipUtils_DiscardFile(zipHandle, zipFile);
+	else if (fp != 0)
+		fclose(fp);
+#else
 	fread(data, 1, length, fp);
-	AddFile(filename, filepath, data, length, length, context);
 	fclose(fp);
+#endif
+	AddFile(filename, filepath, data, length, length, context);
 
 #if USE_ALLOCA==1
 	if (usedAlloca==false)
@@ -221,6 +327,215 @@ void FileList::AddFile(const char *filename, const char *fullPathToFile, const c
 	n.fullPathToFile=fullPathToFile;
 		
 	fileList.Insert(n, _FILE_AND_LINE_);
+}
+void FileList::AddFilesFromDirectory(cGame *game, const char *applicationDirectory, const char *subDirectory, bool writeHash, bool writeData, bool recursive, FileListNodeContext context)
+{
+#if defined(ANDROID)
+	DataStructures::Queue<char*> dirList;
+	char root[260];
+	char fullPath[520];
+	char *dirSoFar;
+	char *fileData;
+	dirSoFar = (char*) rakMalloc_Ex(520, _FILE_AND_LINE_);
+	RakAssert(dirSoFar);
+	if (applicationDirectory)
+		strcpy(root, applicationDirectory);
+	else
+		root[0]=0;
+	int rootLen=(int)strlen(root);
+	if (rootLen)
+	{
+		strcpy(dirSoFar, root);
+		if (FixEndingSlash(dirSoFar))
+			rootLen++;
+	}
+	else
+		dirSoFar[0]=0;
+	if (subDirectory)
+	{
+		strcat(dirSoFar, subDirectory);
+		FixEndingSlash(dirSoFar);
+	}
+	for (unsigned int flpcIndex=0; flpcIndex < fileListProgressCallbacks.Size(); flpcIndex++)
+		fileListProgressCallbacks[flpcIndex]->OnAddFilesFromDirectoryStarted(this, dirSoFar);
+	if (ZipContainsZipDir(std::string(dirSoFar), false))
+	{
+		std::string zipDir;
+		std::string innerPath;
+		ZipSplitZipDir(std::string(dirSoFar), zipDir, innerPath);
+		void *zip = ZipOpenZip(zipDir);
+		if (zip != 0)
+		{
+			dirList.Push(dirSoFar, _FILE_AND_LINE_);
+			while (dirList.Size())
+			{
+				char *dir = dirList.Pop();
+				strcpy(fullPath, dir);
+				strcat(fullPath, "*");
+				for (unsigned int flpcIndex=0; flpcIndex < fileListProgressCallbacks.Size(); flpcIndex++)
+					fileListProgressCallbacks[flpcIndex]->OnDirectory(this, fullPath, dirList.Size());
+				ZipSplitZipDir(std::string(dir), zipDir, innerPath);
+				std::list<std::string> entries;
+				ZipListing(zip, innerPath, entries, 0xC000, false);
+				for (std::list<std::string>::iterator it = entries.begin(); it != entries.end(); ++it)
+				{
+					const char *name = it->c_str();
+					if (strcmp(".", name) == 0 || strcmp("..", name) == 0)
+						continue;
+					if (it->at(it->size() - 1) == '/')
+					{
+						char *newDir = (char*) rakMalloc_Ex(520, _FILE_AND_LINE_);
+						RakAssert(newDir);
+						strcpy(newDir, dir);
+						strcat(newDir, it->c_str());
+						dirList.Push(newDir, _FILE_AND_LINE_);
+						continue;
+					}
+					strcpy(fullPath, dir);
+					strcat(fullPath, it->c_str());
+					int fileSize = ZipGetFileSizeInZip(zip, innerPath + *it);
+					for (unsigned int flpcIndex=0; flpcIndex < fileListProgressCallbacks.Size(); flpcIndex++)
+						fileListProgressCallbacks[flpcIndex]->OnFile(this, dir, it->c_str(), (unsigned int) fileSize);
+					fileData = 0;
+					if (writeData && writeHash)
+					{
+						void *fp = zip_fopen(zip, (innerPath + *it).c_str(), 0);
+						if (fp)
+						{
+							fileData = (char*) rakMalloc_Ex((unsigned int)fileSize + HASH_LENGTH, _FILE_AND_LINE_);
+							RakAssert(fileData);
+							zip_fread(fp, fileData + HASH_LENGTH, (size_t)fileSize);
+							zip_fclose(fp);
+							unsigned int hash = SuperFastHash(fileData + HASH_LENGTH, fileSize);
+							if (RakNet::BitStream::DoEndianSwap())
+								RakNet::BitStream::ReverseBytesInPlace((unsigned char*)&hash, sizeof(hash));
+							memcpy(fileData, &hash, HASH_LENGTH);
+							AddFile((const char*)fullPath + rootLen, fullPath, fileData, (unsigned int)fileSize + HASH_LENGTH, (unsigned int)fileSize, context);
+						}
+					}
+					else if (writeHash)
+					{
+						unsigned int hash = SuperFastHashFile(fullPath);
+						if (RakNet::BitStream::DoEndianSwap())
+							RakNet::BitStream::ReverseBytesInPlace((unsigned char*)&hash, sizeof(hash));
+						AddFile((const char*)fullPath + rootLen, fullPath, (const char*)&hash, HASH_LENGTH, (unsigned int)fileSize, context);
+					}
+					else if (writeData)
+					{
+						void *fp = zip_fopen(zip, (innerPath + *it).c_str(), 0);
+						if (fp)
+						{
+							fileData = (char*) rakMalloc_Ex((unsigned int)fileSize, _FILE_AND_LINE_);
+							RakAssert(fileData);
+							zip_fread(fp, fileData, (size_t)fileSize);
+							zip_fclose(fp);
+							AddFile((const char*)fullPath + rootLen, fullPath, fileData, (unsigned int)fileSize, (unsigned int)fileSize, context);
+						}
+					}
+					else
+					{
+						AddFile((const char*)fullPath + rootLen, fullPath, 0, 0, (unsigned int)fileSize, context);
+					}
+					if (fileData)
+						rakFree_Ex(fileData, _FILE_AND_LINE_);
+				}
+				rakFree_Ex(dir, _FILE_AND_LINE_);
+			}
+			ZipDiscardZip(zip);
+		}
+		else
+		{
+			rakFree_Ex(dirSoFar, _FILE_AND_LINE_);
+		}
+	}
+	else
+	{
+		void *ps = GetPersistentStorageForGame(game);
+		if (ps == 0)
+		{
+			AssertFunc("ps", 443, __FILE__);
+			if (!gAssertsDisabled)
+				AssertFunc("BREAKPT:", 443, __FILE__);
+		}
+		dirList.Push(dirSoFar, _FILE_AND_LINE_);
+		while (dirList.Size())
+		{
+			dirSoFar = dirList.Pop();
+			strcpy(fullPath, dirSoFar);
+			std::multiset<DirectoryUtils::tFileDetails> listing;
+			KleiDetailedDirectoryListing(ps, std::string(fullPath), listing, 0xC000, false);
+			if (listing.empty())
+			{
+				rakFree_Ex(dirSoFar, _FILE_AND_LINE_);
+				for (unsigned int i = 0; i < dirList.Size(); i++)
+					rakFree_Ex(dirList[i], _FILE_AND_LINE_);
+				break;
+			}
+			for (std::multiset<DirectoryUtils::tFileDetails>::iterator it = listing.begin(); it != listing.end(); ++it)
+			{
+				if ((it->attrib & 0x4000) == 0)
+				{
+					strcpy(fullPath, dirSoFar);
+					strcat(fullPath, it->filename.c_str());
+					for (unsigned int flpcIndex=0; flpcIndex < fileListProgressCallbacks.Size(); flpcIndex++)
+						fileListProgressCallbacks[flpcIndex]->OnFile(this, dirSoFar, it->filename.c_str(), (unsigned int)it->fileSize);
+					fileData = 0;
+					if (writeData && writeHash)
+					{
+						if (FileUtilExists(fullPath))
+						{
+							fileData = (char*) rakMalloc_Ex((unsigned int)it->fileSize + HASH_LENGTH, _FILE_AND_LINE_);
+							RakAssert(fileData);
+							FILE *fp = fopen_UNICODE(fullPath, "rb");
+							fread(fileData + HASH_LENGTH, (size_t)it->fileSize, 1, fp);
+							fclose(fp);
+							unsigned int hash = SuperFastHash(fileData + HASH_LENGTH, (int)it->fileSize);
+							if (RakNet::BitStream::DoEndianSwap())
+								RakNet::BitStream::ReverseBytesInPlace((unsigned char*)&hash, sizeof(hash));
+							memcpy(fileData, &hash, HASH_LENGTH);
+							AddFile((const char*)fullPath + rootLen, fullPath, fileData, (unsigned int)it->fileSize + HASH_LENGTH, (unsigned int)it->fileSize, context);
+						}
+					}
+					else if (writeHash)
+					{
+						unsigned int hash = SuperFastHashFileGame(game, fullPath);
+						if (RakNet::BitStream::DoEndianSwap())
+							RakNet::BitStream::ReverseBytesInPlace((unsigned char*)&hash, sizeof(hash));
+						AddFile((const char*)fullPath + rootLen, fullPath, (const char*)&hash, HASH_LENGTH, (unsigned int)it->fileSize, context);
+					}
+					else if (writeData)
+					{
+						fileData = (char*) rakMalloc_Ex((unsigned int)it->fileSize, _FILE_AND_LINE_);
+						RakAssert(fileData);
+						FILE *fp = fopen_UNICODE(fullPath, "rb");
+						fread(fileData, (size_t)it->fileSize, 1, fp);
+						fclose(fp);
+						AddFile((const char*)fullPath + rootLen, fullPath, fileData, (unsigned int)it->fileSize, (unsigned int)it->fileSize, context);
+					}
+					else
+					{
+						AddFile((const char*)fullPath + rootLen, fullPath, 0, 0, (unsigned int)it->fileSize, context);
+					}
+					if (fileData)
+						rakFree_Ex(fileData, _FILE_AND_LINE_);
+				}
+				else if (recursive && (it->attrib & 0x16) == 0x10)
+				{
+					char *newDir = (char*) rakMalloc_Ex(520, _FILE_AND_LINE_);
+					RakAssert(newDir);
+					strcpy(newDir, dirSoFar);
+					strcat(newDir, it->filename.c_str());
+					strcat(newDir, "/");
+					dirList.Push(newDir, _FILE_AND_LINE_);
+				}
+			}
+			rakFree_Ex(dirSoFar, _FILE_AND_LINE_);
+		}
+	}
+#else
+	(void) game;
+	AddFilesFromDirectory(applicationDirectory, subDirectory, writeHash, writeData, recursive, context);
+#endif
 }
 void FileList::AddFilesFromDirectory(const char *applicationDirectory, const char *subDirectory, bool writeHash, bool writeData, bool recursive, FileListNodeContext context)
 {
@@ -548,23 +863,53 @@ void FileList::ListMissingOrChangedFiles(const char *applicationDirectory, FileL
 	FILE *fp;
 	char fullPath[512];
 	unsigned i;
+#if defined(ANDROID)
+	FileListZipStat stat;
+	void *zipHandle;
+	void *zipFile;
+#endif
 //	char *fileData;
 
 	for (i=0; i < fileList.Size(); i++)
 	{
+#if defined(ANDROID)
+		zipHandle = 0;
+		zipFile = 0;
+		fp = 0;
+#endif
 		strcpy(fullPath, applicationDirectory);
 		FixEndingSlash(fullPath);
 		strcat(fullPath,fileList[i].filename);
+#if defined(ANDROID)
+		if (ZipUtils_ContainsZipDir(fullPath) != 0)
+			ZipUtils_OpenFile(fullPath, &zipHandle, &zipFile, &stat);
+		if (zipFile != 0)
+		{
+			fileLength = (unsigned int) stat.size;
+		}
+		else
+		{
+			fp = fopen_UNICODE(fullPath, "rb");
+			if (fp == 0)
+			{
+				missingOrChangedFiles->AddFile(fileList[i].filename, fileList[i].fullPathToFile, 0, 0, 0, FileListNodeContext(0,0,0,0), false);
+				continue;
+			}
+			fseek(fp, 0, SEEK_END);
+			fileLength = ftell(fp);
+			fseek(fp, 0, SEEK_SET);
+		}
+#else
 		fp=fopen(fullPath, "rb");
 		if (fp==0)
 		{
 			missingOrChangedFiles->AddFile(fileList[i].filename, fileList[i].fullPathToFile, 0, 0, 0, FileListNodeContext(0,0,0,0), false);
+			continue;
 		}
-		else
-		{
-			fseek(fp, 0, SEEK_END);
-			fileLength = ftell(fp);
-			fseek(fp, 0, SEEK_SET);
+		fseek(fp, 0, SEEK_END);
+		fileLength = ftell(fp);
+		fseek(fp, 0, SEEK_SET);
+#endif
 
 			if (fileLength != fileList[i].fileLengthBytes && alwaysWriteHash==false)
 			{
@@ -582,7 +927,11 @@ void FileList::ListMissingOrChangedFiles(const char *applicationDirectory, FileL
 
 //				rakFree_Ex(fileData, _FILE_AND_LINE_ );
 
+#if defined(ANDROID)
+				unsigned int hash = zipFile != 0 ? SuperFastHashFilePtrZip(zipFile, (int) fileLength) : SuperFastHashFilePtr(fp);
+#else
 				unsigned int hash = SuperFastHashFilePtr(fp);
+#endif
 				if (RakNet::BitStream::DoEndianSwap())
 					RakNet::BitStream::ReverseBytesInPlace((unsigned char*) &hash, sizeof(hash));
 
@@ -596,8 +945,14 @@ void FileList::ListMissingOrChangedFiles(const char *applicationDirectory, FileL
 						missingOrChangedFiles->AddFile((const char*)fileList[i].filename, (const char*)fileList[i].fullPathToFile, 0, 0, fileLength, FileListNodeContext(0,0,0,0), false);
 				}
 			}
+#if defined(ANDROID)
+			if (zipFile != 0)
+				ZipUtils_DiscardFile(zipHandle, zipFile);
+			else if (fp != 0)
+				fclose(fp);
+#else
 			fclose(fp);
-		}
+#endif
 	}
 }
 void FileList::PopulateDataFromDisk(const char *applicationDirectory, bool writeFileData, bool writeFileHash, bool removeUnknownFiles)
@@ -610,11 +965,16 @@ void FileList::PopulateDataFromDisk(const char *applicationDirectory, bool write
 	i=0;
 	while (i < fileList.Size())
 	{
+#line 863 "FileList.cpp"
 		rakFree_Ex(fileList[i].data, _FILE_AND_LINE_ );
 		strcpy(fullPath, applicationDirectory);
 		FixEndingSlash(fullPath);
 		strcat(fullPath,fileList[i].filename.C_String());
+#if defined(ANDROID)
+		fp=fopen_UNICODE(fullPath, "rb");
+#else
 		fp=fopen(fullPath, "rb");
+#endif
 		if (fp)
 		{
 			if (writeFileHash || writeFileData)
@@ -627,6 +987,7 @@ void FileList::PopulateDataFromDisk(const char *applicationDirectory, bool write
 					if (writeFileData)
 					{
 						// Hash + data so offset the data by HASH_LENGTH
+#line 880 "FileList.cpp"
 						fileList[i].data=(char*) rakMalloc_Ex( fileList[i].fileLengthBytes+HASH_LENGTH, _FILE_AND_LINE_ );
 						RakAssert(fileList[i].data);
 						fread(fileList[i].data+HASH_LENGTH, fileList[i].fileLengthBytes, 1, fp);
@@ -643,6 +1004,8 @@ void FileList::PopulateDataFromDisk(const char *applicationDirectory, bool write
 					{
 						// Hash only
 						fileList[i].dataLengthBytes=HASH_LENGTH;
+
+
 						if (fileList[i].fileLengthBytes < HASH_LENGTH)
 							fileList[i].data=(char*) rakMalloc_Ex( HASH_LENGTH, _FILE_AND_LINE_ );
 						else
@@ -662,6 +1025,8 @@ void FileList::PopulateDataFromDisk(const char *applicationDirectory, bool write
 				else
 				{
 					// Data only
+
+
 					fileList[i].dataLengthBytes=fileList[i].fileLengthBytes;
 					fileList[i].data=(char*) rakMalloc_Ex( fileList[i].fileLengthBytes, _FILE_AND_LINE_ );
 					RakAssert(fileList[i].data);
@@ -688,6 +1053,7 @@ void FileList::PopulateDataFromDisk(const char *applicationDirectory, bool write
 		}
 	}
 }
+#line 699 "FileList.cpp"
 void FileList::FlagFilesAsReferences(void)
 {
 	for (unsigned int i=0; i < fileList.Size(); i++)
@@ -720,7 +1086,11 @@ void FileList::WriteDataToDisk(const char *applicationDirectory)
 			}
 		}
 
+#if defined(ANDROID)
+		WriteFileWithDirectories(fullPath, fileList[i].data, (unsigned int) fileList[i].dataLengthBytes, (cNetworkManager*) 0);
+#else
 		WriteFileWithDirectories(fullPath, fileList[i].data, (unsigned int) fileList[i].dataLengthBytes);
+#endif
 	}
 }
 

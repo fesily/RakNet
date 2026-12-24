@@ -14,6 +14,7 @@
 
 
 #include "ReliabilityLayer.h"
+#include "RakPeerSocket.h"
 #include "GetTime.h"
 #include "SocketLayer.h"
 #include "PluginInterface2.h"
@@ -24,6 +25,7 @@
 #include "SendToThread.h"
 #endif
 #include <math.h>
+#include <vector>
 
 using namespace RakNet;
 
@@ -402,6 +404,8 @@ void ReliabilityLayer::InitializeVariables( void )
 	bandwidthExceededStatistic=false;
 	remoteSystemTime=0;
 	unreliableTimeout=0;
+	// The shipped target zeroes the 1-byte storage at +0x28 (16-bit zero store
+	// covering the byte and padding). Only the observed zeroing is ported.
 	lastBpsClear=0;
 
 	// Disable packet pairs
@@ -423,6 +427,9 @@ void ReliabilityLayer::InitializeVariables( void )
 	receivedPacketsBaseIndex=0;
 	resetReceivedPackets=true;
 	receivePacketCount=0; 
+#if defined(ANDROID)
+	*reinterpret_cast<volatile uint64_t *>(&statistics.unknownQword0x11E8) = 0;
+#endif
 
 	//	SetPing( 1000 );
 
@@ -634,9 +641,11 @@ void ReliabilityLayer::FreeThreadSafeMemory( void )
 //-------------------------------------------------------------------------------------------------------
 bool ReliabilityLayer::HandleSocketReceiveFromConnectedPlayer(
 	const char *buffer, unsigned int length, SystemAddress &systemAddress, DataStructures::List<PluginInterface2*> &messageHandlerList, int MTUSize,
-	RakNetSocket2 *s, RakNetRandom *rnr, CCTimeType timeRead,
+	RakPeerSocket *rs, CCTimeType timeRead,
 	BitStream &updateBitStream)
 {
+	RakNetSocket2 *s = GetRakSocket(rs);
+	(void) rs;
 #ifdef _DEBUG
 	RakAssert( !( buffer == 0 ) );
 #endif
@@ -658,6 +667,18 @@ bool ReliabilityLayer::HandleSocketReceiveFromConnectedPlayer(
 	}
 
 	timeLastDatagramArrived=RakNet::GetTimeMS();
+#if defined(__ANDROID__)
+	bool encryptionEnabled = rs != 0 && rs->IsEncryptionEnabled(systemAddress);
+	std::vector<char> decryptedBuffer(buffer, buffer + length);
+	if (encryptionEnabled)
+	{
+		decryptedBuffer = DecryptData(rs->GetEncryptionHandle(systemAddress), std::vector<char>(decryptedBuffer.data(), decryptedBuffer.data() + length));
+		if (decryptedBuffer.empty())
+			deadConnection = true;
+	}
+	buffer = decryptedBuffer.data();
+	length = (unsigned int) decryptedBuffer.size();
+#endif
 
 	//	CCTimeType time;
 //	bool indexFound;
@@ -782,6 +803,10 @@ bool ReliabilityLayer::HandleSocketReceiveFromConnectedPlayer(
 					else
 						ping=0;
 					congestionManager.OnAck(timeRead, ping, dhf.hasBAndAS, 0, dhf.AS, totalUserDataBytesAcked, bandwidthExceededStatistic, datagramNumber );
+#if defined(ANDROID)
+					if (timeRead > whenSent)
+						statistics.unknownQword0x11E8 = (statistics.unknownQword0x11E8 * 99 + ping / 1000) / 100;
+#endif
 #endif
 					while (messageNumberNode)
 					{
@@ -1227,7 +1252,7 @@ bool ReliabilityLayer::HandleSocketReceiveFromConnectedPlayer(
 					InsertIntoSplitPacketList( internalPacket, timeRead );
 
 					internalPacket = BuildPacketFromSplitPacketList( internalPacket->splitPacketId, timeRead,
-						s, systemAddress, rnr, updateBitStream);
+						rs, systemAddress, updateBitStream);
 
 					if ( internalPacket == 0 )
 					{
@@ -1684,13 +1709,12 @@ bool ReliabilityLayer::Send( char *data, BitSize_t numberOfBitsToSend, PacketPri
 //-------------------------------------------------------------------------------------------------------
 // Run this once per game cycle.  Handles internal lists and actually does the send
 //-------------------------------------------------------------------------------------------------------
-void ReliabilityLayer::Update( RakNetSocket2 *s, SystemAddress &systemAddress, int MTUSize, CCTimeType time,
+void ReliabilityLayer::Update( RakPeerSocket *rs, SystemAddress &systemAddress, int MTUSize, CCTimeType time,
 							  unsigned bitsPerSecondLimit,
 							  DataStructures::List<PluginInterface2*> &messageHandlerList,
-							  RakNetRandom *rnr,
 							  BitStream &updateBitStream)
-
 {
+	RakNetSocket2 *s = GetRakSocket(rs);
 	(void) MTUSize;
 
 	RakNet::TimeMS timeMs;
@@ -1809,7 +1833,7 @@ void ReliabilityLayer::Update( RakNetSocket2 *s, SystemAddress &systemAddress, i
 
 	if (congestionManager.ShouldSendACKs(time,timeSinceLastTick))
 	{
-		SendACKs(s, systemAddress, time, rnr, updateBitStream);
+		SendACKs(rs, systemAddress, time, updateBitStream);
 	}
 
 	if (NAKs.Size()>0)
@@ -1821,7 +1845,7 @@ void ReliabilityLayer::Update( RakNetSocket2 *s, SystemAddress &systemAddress, i
 		dhfNAK.isPacketPair=false;
 		dhfNAK.Serialize(&updateBitStream);
 		NAKs.Serialize(&updateBitStream, GetMaxDatagramSizeExcludingMessageHeaderBits(), true);
-		SendBitStream( s, systemAddress, &updateBitStream, rnr, time );
+		SendBitStream( rs, systemAddress, &updateBitStream, time );
 	}
 
 	DatagramHeaderFormat dhf;
@@ -2210,7 +2234,7 @@ void ReliabilityLayer::Update( RakNetSocket2 *s, SystemAddress &systemAddress, i
 
 			congestionManager.OnSendBytes(time,UDP_HEADER_SIZE+DatagramHeaderFormat::GetDataHeaderByteLength());
 
-			SendBitStream( s, systemAddress, &updateBitStream, rnr, time );
+			SendBitStream( rs, systemAddress, &updateBitStream, time );
 
 			bandwidthExceededStatistic=outgoingPacketBuffer.Size()>0;
 			// 			bandwidthExceededStatistic=sendPacketSet[0].IsEmpty()==false ||
@@ -2244,10 +2268,10 @@ void ReliabilityLayer::Update( RakNetSocket2 *s, SystemAddress &systemAddress, i
 //-------------------------------------------------------------------------------------------------------
 // Writes a bitstream to the socket
 //-------------------------------------------------------------------------------------------------------
-void ReliabilityLayer::SendBitStream( RakNetSocket2 *s, SystemAddress &systemAddress, RakNet::BitStream *bitStream, RakNetRandom *rnr, CCTimeType currentTime)
+void ReliabilityLayer::SendBitStream( RakPeerSocket *rs, SystemAddress &systemAddress, RakNet::BitStream *bitStream, CCTimeType currentTime)
 {
+	RakNetSocket2 *s = GetRakSocket(rs);
 	(void) systemAddress;
-	(void) rnr;
 
 	unsigned int length;
 
@@ -2335,7 +2359,7 @@ void ReliabilityLayer::SendBitStream( RakNetSocket2 *s, SystemAddress &systemAdd
 	bsp.data = (char*) bitStream->GetData();
 	bsp.length = length;
 	bsp.systemAddress = systemAddress;
-	s->Send(&bsp, _FILE_AND_LINE_);
+	rs->Send(&bsp, _FILE_AND_LINE_);
 #endif
 }
 
@@ -3200,15 +3224,19 @@ InternalPacket * ReliabilityLayer::BuildPacketFromSplitPacketList( SplitPacketCh
 		internalPacket->dataBitLength+=splitPacketChannel->splitPacketList[j]->dataBitLength;
 	// splitPacketPartLength=BITS_TO_BYTES(splitPacketChannel->firstPacket->dataBitLength);
 
+	const BitSize_t splitPacketPartLength = BITS_TO_BYTES(splitPacketChannel->firstPacket->dataBitLength);
 	internalPacket->data = (unsigned char*) rakMalloc_Ex( (size_t) BITS_TO_BYTES( internalPacket->dataBitLength ), _FILE_AND_LINE_ );
 	internalPacket->allocationScheme=InternalPacket::NORMAL;
 
-    BitSize_t offset = 0;
-	for (j=0; j < splitPacketChannel->splitPacketList.Size(); j++)
+	if (splitPacketChannel->splitPacketList.Size() > 0)
 	{
-		splitPacket=splitPacketChannel->splitPacketList[j];
-        memcpy(internalPacket->data + BITS_TO_BYTES(offset), splitPacket->data, (size_t)BITS_TO_BYTES(splitPacketChannel->splitPacketList[j]->dataBitLength));
-        offset += splitPacketChannel->splitPacketList[j]->dataBitLength;
+		splitPacket=splitPacketChannel->splitPacketList[0];
+		memcpy(internalPacket->data + splitPacketPartLength * splitPacket->splitPacketIndex, splitPacket->data, (size_t)BITS_TO_BYTES(splitPacketChannel->splitPacketList[0]->dataBitLength));
+		for (j=1; j < splitPacketChannel->splitPacketList.Size(); j++)
+		{
+			splitPacket=splitPacketChannel->splitPacketList[j];
+			memcpy(internalPacket->data + splitPacketPartLength * splitPacket->splitPacketIndex, splitPacket->data, (size_t)BITS_TO_BYTES(splitPacketChannel->splitPacketList[j]->dataBitLength));
+		}
 	}
 
 	for (j=0; j < splitPacketChannel->splitPacketList.Size(); j++)
@@ -3223,7 +3251,7 @@ InternalPacket * ReliabilityLayer::BuildPacketFromSplitPacketList( SplitPacketCh
 }
 //-------------------------------------------------------------------------------------------------------
 InternalPacket * ReliabilityLayer::BuildPacketFromSplitPacketList( SplitPacketIdType splitPacketId, CCTimeType time,
-																  RakNetSocket2 *s, SystemAddress &systemAddress, RakNetRandom *rnr, 
+																  RakPeerSocket *s, SystemAddress &systemAddress,
 																  BitStream &updateBitStream)
 {
 	unsigned int i;
@@ -3242,7 +3270,7 @@ InternalPacket * ReliabilityLayer::BuildPacketFromSplitPacketList( SplitPacketId
 #endif
 	{
 		// Ack immediately, because for large files this can take a long time
-		SendACKs(s, systemAddress, time, rnr, updateBitStream);
+		SendACKs(s, systemAddress, time, updateBitStream);
 		internalPacket=BuildPacketFromSplitPacketList(splitPacketChannel,time);
 		splitPacketChannelList.RemoveAtIndex(i);
 		return internalPacket;
@@ -3613,7 +3641,7 @@ bool ReliabilityLayer::IsResendQueueEmpty(void) const
 	return resendLinkedListHead==0;
 }
 //-------------------------------------------------------------------------------------------------------
-void ReliabilityLayer::SendACKs(RakNetSocket2 *s, SystemAddress &systemAddress, CCTimeType time, RakNetRandom *rnr, BitStream &updateBitStream)
+void ReliabilityLayer::SendACKs(RakPeerSocket *s, SystemAddress &systemAddress, CCTimeType time, BitStream &updateBitStream)
 {
 	BitSize_t maxDatagramPayload = GetMaxDatagramSizeExcludingMessageHeaderBits();
 
@@ -3647,7 +3675,7 @@ void ReliabilityLayer::SendACKs(RakNetSocket2 *s, SystemAddress &systemAddress, 
 		dhf.Serialize(&updateBitStream);
 		CC_DEBUG_PRINTF_1("AckSnd ");
 		acknowlegements.Serialize(&updateBitStream, maxDatagramPayload, true);
-		SendBitStream( s, systemAddress, &updateBitStream, rnr, time );
+		SendBitStream( s, systemAddress, &updateBitStream, time );
 		congestionManager.OnSendAck(time,updateBitStream.GetNumberOfBytesUsed());
 
 		// I think this is causing a bug where if the estimated bandwidth is very low for the recipient, only acks ever get sent

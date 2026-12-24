@@ -176,6 +176,11 @@ protected:
 	ThreadPool<ThreadData, int> threadPool;
 
 	friend int SendIRIToAddressCB(FileListTransfer::ThreadData threadData, bool *returnOutput, void* perThreadData);
+#if defined(__ANDROID__)
+public:
+	typedef FileToPushRecipient KleiFileToPushRecipient;
+	typedef ThreadData KleiThreadData;
+#endif
 };
 
 } // namespace RakNet

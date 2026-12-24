@@ -28,6 +28,8 @@
 #include "DS_Hash.h"
 #include "DS_OrderedList.h"
 
+class cNetworkManager;
+
 #ifdef _MSC_VER
 #pragma warning( push )
 #endif
@@ -58,10 +60,10 @@ class NetworkIDManager;
 	{
 	public:
 		/// \brief Queue a call to RPC4::RegisterFunction() globally. Actual call occurs once RPC4 is attached to an instance of RakPeer or TCPInterface.
-		RPC4GlobalRegistration(const char* uniqueID, void ( *functionPointer ) ( RakNet::BitStream *userData, Packet *packet ));
+		RPC4GlobalRegistration(const char* uniqueID, void ( *functionPointer ) ( RakNet::BitStream *userData, Packet *packet, cNetworkManager *networkManager ));
 
 		/// \brief Queue a call to RPC4::RegisterSlot() globally. Actual call occurs once RPC4 is attached to an instance of RakPeer or TCPInterface.
-		RPC4GlobalRegistration(const char* uniqueID, void ( *functionPointer ) ( RakNet::BitStream *userData, Packet *packet ), int callPriority);
+		RPC4GlobalRegistration(const char* uniqueID, void ( *functionPointer ) ( RakNet::BitStream *userData, Packet *packet, cNetworkManager *networkManager ), int callPriority);
 
 		/// \brief Queue a call to RPC4::RegisterBlockingFunction() globally. Actual call occurs once RPC4 is attached to an instance of RakPeer or TCPInterface.
 		RPC4GlobalRegistration(const char* uniqueID, void ( *functionPointer ) ( RakNet::BitStream *userData, RakNet::BitStream *returnData, Packet *packet ));
@@ -95,14 +97,14 @@ class NetworkIDManager;
 		/// \param[in] uniqueID Identifier to be associated with \a functionPointer. If this identifier is already in use, the call will return false.
 		/// \param[in] functionPointer C function pointer to be called
 		/// \return True if the hash of uniqueID is not in use, false otherwise.
-		bool RegisterFunction(const char* uniqueID, void ( *functionPointer ) ( RakNet::BitStream *userData, Packet *packet ));
+		bool RegisterFunction(const char* uniqueID, void ( *functionPointer ) ( RakNet::BitStream *userData, Packet *packet, cNetworkManager *networkManager ));
 
 		/// Register a slot, which is a function pointer to one or more implementations that supports this function signature
 		/// When a signal occurs, all slots with the same identifier are called.
 		/// \param[in] sharedIdentifier A string to identify the slot. Recommended to be the same as the name of the function.
 		/// \param[in] functionPtr Pointer to the function. For C, just pass the name of the function. For C++, use ARPC_REGISTER_CPP_FUNCTION
 		/// \param[in] callPriority Slots are called by order of the highest callPriority first. For slots with the same priority, they are called in the order they are registered
-		void RegisterSlot(const char *sharedIdentifier, void ( *functionPointer ) ( RakNet::BitStream *userData, Packet *packet ), int callPriority);
+		void RegisterSlot(const char *sharedIdentifier, void ( *functionPointer ) ( RakNet::BitStream *userData, Packet *packet, cNetworkManager *networkManager ), int callPriority);
 
 		/// \brief Same as \a RegisterFunction, but is called with CallBlocking() instead of Call() and returns a value to the caller
 		bool RegisterBlockingFunction(const char* uniqueID, void ( *functionPointer ) ( RakNet::BitStream *userData, RakNet::BitStream *returnData, Packet *packet ));
@@ -171,7 +173,7 @@ class NetworkIDManager;
 		/// \param[in] systemIdentifier See RakPeerInterface::Send()
 		/// \param[in] broadcast See RakPeerInterface::Send()
 		/// \param[in] invokeLocal If true, also sends to self.
-		void Signal(const char *sharedIdentifier, RakNet::BitStream * bitStream, PacketPriority priority, PacketReliability reliability, char orderingChannel, const AddressOrGUID systemIdentifier, bool broadcast, bool invokeLocal);
+		void Signal(const char *sharedIdentifier, RakNet::BitStream * bitStream, PacketPriority priority, PacketReliability reliability, char orderingChannel, const AddressOrGUID systemIdentifier, bool broadcast, bool invokeLocal, cNetworkManager *networkManager = 0);
 
 		/// If called while processing a slot, no further slots for the currently executing signal will be executed
 		void InterruptSignal(void);
@@ -189,14 +191,14 @@ class NetworkIDManager;
 		struct LocalSlotObject
 		{
 			LocalSlotObject() {}
-			LocalSlotObject(unsigned int _registrationCount,int _callPriority, void ( *_functionPointer ) ( RakNet::BitStream *userData, Packet *packet ))
+			LocalSlotObject(unsigned int _registrationCount,int _callPriority, void ( *_functionPointer ) ( RakNet::BitStream *userData, Packet *packet, cNetworkManager *networkManager ))
 			{registrationCount=_registrationCount;callPriority=_callPriority;functionPointer=_functionPointer;}
 			~LocalSlotObject() {}
 
 			// Used so slots are called in the order they are registered
 			unsigned int registrationCount;
 			int callPriority;
-			void ( *functionPointer ) ( RakNet::BitStream *userData, Packet *packet );
+			void ( *functionPointer ) ( RakNet::BitStream *userData, Packet *packet, cNetworkManager *networkManager );
 		};
 
 		static int LocalSlotObjectComp( const LocalSlotObject &key, const LocalSlotObject &data );
@@ -216,7 +218,7 @@ class NetworkIDManager;
 		virtual void OnAttach(void);
 		virtual PluginReceiveResult OnReceive(Packet *packet);
 
-		DataStructures::Hash<RakNet::RakString, void ( * ) ( RakNet::BitStream *, Packet * ),64, RakNet::RakString::ToInteger> registeredNonblockingFunctions;
+		DataStructures::Hash<RakNet::RakString, void ( * ) ( RakNet::BitStream *, Packet *, cNetworkManager * ),64, RakNet::RakString::ToInteger> registeredNonblockingFunctions;
 		DataStructures::Hash<RakNet::RakString, void ( * ) ( RakNet::BitStream *, RakNet::BitStream *, Packet * ),64, RakNet::RakString::ToInteger> registeredBlockingFunctions;
 		DataStructures::OrderedList<MessageID,LocalCallback*,RPC4::LocalCallbackComp> localCallbacks;
 
@@ -229,8 +231,9 @@ class NetworkIDManager;
 		unsigned int nextSlotRegistrationCount;
 
 		bool interruptSignal;
+		cNetworkManager *networkManager;
 
-		void InvokeSignal(DataStructures::HashIndex functionIndex, RakNet::BitStream *serializedParameters, Packet *packet);
+		void InvokeSignal(DataStructures::HashIndex functionIndex, RakNet::BitStream *serializedParameters, Packet *packet, cNetworkManager *networkManager);
 	};
 
 } // End namespace

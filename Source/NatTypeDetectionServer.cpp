@@ -44,7 +44,7 @@ void NatTypeDetectionServer::Startup(
 #endif
 									 )
 {
-	DataStructures::List<RakNetSocket2* > sockets;
+	DataStructures::List<RakPeerSocket* > sockets;
 	rakPeerInterface->GetSockets(sockets);
 	char str[64];
 	sockets[0]->GetBoundAddress().ToString(false,str);

@@ -98,6 +98,12 @@ struct RAK_DLL_EXPORT RakNetStatistics
 
 	/// What is the average total packetloss over the lifetime of the connection?
 	float packetlossTotal;
+#if defined(ANDROID)
+	// Target Android 2.3.1 RakNetStatistics tail (offset 0xE0): target
+	// ReliabilityLayer::GetStatistics copies 0xE8 bytes and the engine sees
+	// sizeof(RakNetStatistics)=232; this qword IS ReliabilityLayer+0x11E8.
+	uint64_t unknownQword0x11E8 = 0;
+#endif
 
 	RakNetStatistics& operator +=(const RakNetStatistics& other)
 	{

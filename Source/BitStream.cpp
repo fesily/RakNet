@@ -129,6 +129,36 @@ BitStream::BitStream( unsigned char* _data, const unsigned int lengthInBytes, bo
 		data = ( unsigned char* ) _data;
 }
 
+BitStream::BitStream( unsigned char* _data, const unsigned int lengthInBytes, const unsigned int numberOfBitsUsed_, bool _copyData )
+{
+	// Klei fork (target 0x8f35ec): numberOfBitsUsed from arg 3, allocation
+	// from lengthInBytes, copyData as in the 3-arg ctor.
+	numberOfBitsUsed = numberOfBitsUsed_;
+	readOffset = 0;
+	copyData = _copyData;
+	numberOfBitsAllocated = lengthInBytes << 3;
+	if ( copyData )
+	{
+		if ( lengthInBytes > 0 )
+		{
+			if ( lengthInBytes < BITSTREAM_STACK_ALLOCATION_SIZE )
+			{
+				data = ( unsigned char* ) stackData;
+				numberOfBitsAllocated = BITSTREAM_STACK_ALLOCATION_SIZE << 3;
+			}
+			else
+			{
+				data = ( unsigned char* ) rakMalloc_Ex( (size_t) lengthInBytes, _FILE_AND_LINE_ );
+			}
+			memcpy( data, _data, (size_t) lengthInBytes );
+		}
+		else
+			data = 0;
+	}
+	else
+		data = ( unsigned char* ) _data;
+}
+
 // Use this if you pass a pointer copy to the constructor (_copyData==false) and want to overallocate to prevent reallocation
 void BitStream::SetNumberOfBitsAllocated( const BitSize_t lengthInBits )
 {

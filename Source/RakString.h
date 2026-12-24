@@ -43,10 +43,19 @@ public:
 	RakString();
 	RakString(char input);
 	RakString(unsigned char input);
+#if defined(__ANDROID__)
+	RakString(const unsigned char *str);
+	RakString(const char *str);
+#else
 	RakString(const unsigned char *format, ...);
 	RakString(const char *format, ...);
+#endif
 	~RakString();
 	RakString( const RakString & rhs);
+
+	/// Klei fork (target 0x93e690/0x93e6d4): allocate/release the pool mutex.
+	static void Initialize(void);
+	static void Finalize(void);
 
 	/// Implicit return of const char*
 	operator const char* () const {return sharedString->c_str;}
@@ -344,6 +353,16 @@ protected:
 	unsigned char ToLower(unsigned char c);
 	unsigned char ToUpper(unsigned char c);
 	void Realloc(SharedString *sharedString, size_t bytes);
+};
+
+/// Klei fork (KLEI_DELTA.md §4): variadic formatting variant of RakString. The
+/// shipped build splits formatting ("...") off from the literal constructor;
+/// RakStringF carries the variadic form.
+class RakStringF : public RakString
+{
+public:
+	RakStringF(const unsigned char *format, ...);
+	RakStringF(const char *format, ...);
 };
 
 }

@@ -132,6 +132,25 @@ int RakThread::Create( void* start_address( void* ), void *arglist, int priority
 	return res;
 #endif
 }
+#if !defined(_WIN32)
+int RakThread::Create( void* start_address( void* ), void *arglist, const char *name, int priority, int stackSize )
+{
+	(void) name;
+	(void) stackSize;
+	// Target 0x9428b4: ignores name and stackSize, stack is always 0x40000.
+	pthread_t threadHandle;
+	pthread_attr_t attr;
+	sched_param param;
+	param.sched_priority=priority;
+	pthread_attr_init( &attr );
+	pthread_attr_setschedparam(&attr, &param);
+	pthread_attr_setstacksize(&attr, 0x40000);
+	pthread_attr_setdetachstate( &attr, PTHREAD_CREATE_DETACHED );
+	int res = pthread_create( &threadHandle, &attr, start_address, arglist );
+	RakAssert(res==0 && "pthread_create in RakThread.cpp failed.")
+	return res;
+}
+#endif
 
 
 

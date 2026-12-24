@@ -48,6 +48,9 @@
 /// While pathToApplication can be anything you want, applicationSubdirectory must match either partially or fully between systems.
 /// \ingroup DIRECTORY_DELTA_TRANSFER_GROUP
 
+class cNetworkManager;
+class cGame;
+
 namespace RakNet
 {
 /// Forward declarations
@@ -163,6 +166,11 @@ protected:
 	char orderingChannel;
 	IncrementalReadInterface *incrementalReadInterface;
 	unsigned int chunkSize;
+#if defined(ANDROID)
+	// Target DirectoryDeltaTransfer+0x240 (576): pointer zeroed by ctor and
+	// passed to the engine's GetGameForThisNetworkManager helper.
+	::cNetworkManager *networkManager;
+#endif
 };
 
 } // namespace RakNet

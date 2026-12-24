@@ -71,11 +71,11 @@ void NatPunchthroughServer::User::LogConnectionAttempts(RakNet::RakString &rs)
 	char guidStr[128], ipStr[128];
 	guid.ToString(guidStr);
 	systemAddress.ToString(true,ipStr);
-	rs=RakNet::RakString("User systemAddress=%s guid=%s\n", ipStr, guidStr);
-	rs+=RakNet::RakString("%i attempts in list:\n", connectionAttempts.Size());
+	rs=RakNet::RakStringF("User systemAddress=%s guid=%s\n", ipStr, guidStr);
+	rs+=RakNet::RakStringF("%i attempts in list:\n", connectionAttempts.Size());
 	for (index=0; index < connectionAttempts.Size(); index++)
 	{
-		rs+=RakNet::RakString("%i. SessionID=%i ", index+1, connectionAttempts[index]->sessionId);
+		rs+=RakNet::RakStringF("%i. SessionID=%i ", index+1, connectionAttempts[index]->sessionId);
 		if (connectionAttempts[index]->sender==this)
 			rs+="(We are sender) ";
 		else
@@ -99,7 +99,7 @@ void NatPunchthroughServer::User::LogConnectionAttempts(RakNet::RakString &rs)
 			connectionAttempts[index]->sender->systemAddress.ToString(true,ipStr);
 		}
 
-		rs+=RakNet::RakString("Target systemAddress=%s, guid=%s.\n", ipStr, guidStr);
+		rs+=RakNet::RakStringF("Target systemAddress=%s, guid=%s.\n", ipStr, guidStr);
 	}
 }
 
@@ -241,7 +241,7 @@ PluginReceiveResult NatPunchthroughServer::OnReceive(Packet *packet)
 			
 			if (boundAddresses[0]==UNASSIGNED_SYSTEM_ADDRESS)
 			{
-				DataStructures::List<RakNetSocket2* > sockets;
+				DataStructures::List<RakPeerSocket* > sockets;
 				rakPeerInterface->GetSockets(sockets);
 				for (int i=0; i < sockets.Size() && i < MAXIMUM_NUMBER_OF_INTERNAL_IDS; i++)
 				{
@@ -452,7 +452,7 @@ void NatPunchthroughServer::OnGetMostRecentPort(Packet *packet)
 		char addr1[128], addr2[128];
 		packet->systemAddress.ToString(true,addr1);
 		packet->guid.ToString(addr2);
-		log=RakNet::RakString("Got ID_NAT_GET_MOST_RECENT_PORT from systemAddress %s guid %s. port=%i. sessionId=%i. userFound=%i.", addr1, addr2, mostRecentPort, sessionId, objectExists);
+		log=RakNet::RakStringF("Got ID_NAT_GET_MOST_RECENT_PORT from systemAddress %s guid %s. port=%i. sessionId=%i. userFound=%i.", addr1, addr2, mostRecentPort, sessionId, objectExists);
 		natPunchthroughServerDebugInterface->OnServerMessage(log.C_String());
 	}
 
@@ -499,7 +499,7 @@ void NatPunchthroughServer::OnGetMostRecentPort(Packet *packet)
 					char addr1[128], addr2[128];
 					recipientSystemAddress.ToString(true,addr1);
 					connectionAttempt->recipient->guid.ToString(addr2);
-					log=RakNet::RakString("Sending ID_NAT_CONNECT_AT_TIME to recipient systemAddress %s guid %s", addr1, addr2);
+					log=RakNet::RakStringF("Sending ID_NAT_CONNECT_AT_TIME to recipient systemAddress %s guid %s", addr1, addr2);
 					natPunchthroughServerDebugInterface->OnServerMessage(log.C_String());
 				}
 
@@ -523,7 +523,7 @@ void NatPunchthroughServer::OnGetMostRecentPort(Packet *packet)
 					char addr1[128], addr2[128];
 					senderSystemAddress.ToString(true,addr1);
 					connectionAttempt->sender->guid.ToString(addr2);
-					log=RakNet::RakString("Sending ID_NAT_CONNECT_AT_TIME to sender systemAddress %s guid %s", addr1, addr2);
+					log=RakNet::RakStringF("Sending ID_NAT_CONNECT_AT_TIME to sender systemAddress %s guid %s", addr1, addr2);
 					natPunchthroughServerDebugInterface->OnServerMessage(log.C_String());
 				}
 
@@ -558,7 +558,7 @@ void NatPunchthroughServer::OnGetMostRecentPort(Packet *packet)
 			char addr1[128], addr2[128];
 			packet->systemAddress.ToString(true,addr1);
 			packet->guid.ToString(addr2);
-			log=RakNet::RakString("Ignoring ID_NAT_GET_MOST_RECENT_PORT from systemAddress %s guid %s", addr1, addr2);
+			log=RakNet::RakStringF("Ignoring ID_NAT_GET_MOST_RECENT_PORT from systemAddress %s guid %s", addr1, addr2);
 			natPunchthroughServerDebugInterface->OnServerMessage(log.C_String());
 		}
 

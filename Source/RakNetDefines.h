@@ -35,7 +35,13 @@
 
 /// Maximum (stack) size to use with _alloca before using new and delete instead.
 #ifndef MAX_ALLOCA_STACK_ALLOCATION
+#if defined(ANDROID)
+// Target StringCompressor::DecodeString(RakString*) checks `>>10 <= 4`
+// (alloca below 5120 bytes), evidence 0x95efdc-0x95efe4.
+#define MAX_ALLOCA_STACK_ALLOCATION 5120
+#else
 #define MAX_ALLOCA_STACK_ALLOCATION 1048576
+#endif
 #endif
 
 // Use WaitForSingleObject instead of sleep.
@@ -68,7 +74,14 @@
 
 // Redefine if you want to disable or change the target for debug RAKNET_DEBUG_PRINTF
 #ifndef RAKNET_DEBUG_PRINTF
+#if defined(ANDROID)
+// Android 2.3.1 target: RakString::Printf/FLP_Printf::*/PacketLogger::WriteLog are
+// bare `ret` stubs and target has no "Adding files from directory"/"File pushes
+// complete" strings, i.e. RAKNET_DEBUG_PRINTF compiles to a no-op.
+#define RAKNET_DEBUG_PRINTF(...) ((void)0)
+#else
 #define RAKNET_DEBUG_PRINTF printf
+#endif
 #endif
 
 // Maximum number of local IP addresses supported
@@ -130,6 +143,37 @@
 
 #ifndef RAKNET_SUPPORT_IPV6
 #define RAKNET_SUPPORT_IPV6 0
+#endif
+
+// Klei fork, per-platform layout difference: the Android builds carry a virtual port
+// inside SystemAddress, ahead of debugPort. Evidence (libDontStarve.so 2.3.1 arm64):
+//   SystemAddress::GetVPort / SetVPortHostOrder / SetVPortNetworkOrder access +10h;
+//   the default ctor zeroes 10h..13h and stores 0FFFFh at 14h (systemIndex), so the
+//   fields are vPort@10h, debugPort@12h, systemIndex@14h and sizeof is 18h (24);
+//   DataStructures::List<SystemAddress>::Insert strides elements by 18h.
+// The desktop builds do NOT have it: the shipped x64 build's RNS2_SendParameters
+// keeps ::ttl at +20h, i.e. SystemAddress is 14h there, and the runtime layout probe
+// in the net.ipv6 plugin pins that displacement from the installed binary.
+// Override to 1/0 to measure either variant; see KLEI_DELTA.md §1.2.
+#ifndef RAKNET_KLEI_SYSTEMADDRESS_VPORT
+#if defined(__ANDROID__)
+#define RAKNET_KLEI_SYSTEMADDRESS_VPORT 1
+#else
+#define RAKNET_KLEI_SYSTEMADDRESS_VPORT 0
+#endif
+#endif
+
+// Klei fork, Android 2.3.1 RakPeer layout (KLEI_DELTA.md §1.6). Evidence is the
+// arm64 target only: a +0x40 prefix block at +0x10 (two std::string + per-address
+// EncryptionKeyRequest List), a connection-cancel Queue+SimpleMutex pair at
+// +0x3a8..+0x427, and the +0x8c8..+0x8e0 tail accessors (size 0x8e8).
+// Off by default on desktop so the existing macOS/layout checks keep their shape.
+#ifndef RAKNET_KLEI_RAKPEER_ANDROID_LAYOUT
+#if defined(__ANDROID__)
+#define RAKNET_KLEI_RAKPEER_ANDROID_LAYOUT 1
+#else
+#define RAKNET_KLEI_RAKPEER_ANDROID_LAYOUT 0
+#endif
 #endif
 
 

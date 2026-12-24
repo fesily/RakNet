@@ -78,6 +78,9 @@ public:
 
 #else
 	static int Create( void* start_address( void* ), void *arglist, int priority=0);
+	/// Klei fork (target 0x9428b4): name and stackSize are accepted but the
+	/// shipped body ignores both and always uses a 0x40000-byte stack.
+	static int Create( void* start_address( void* ), void *arglist, const char *name, int priority, int stackSize );
 #endif
 
 

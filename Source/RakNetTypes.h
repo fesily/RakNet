@@ -154,7 +154,9 @@ struct RAK_DLL_EXPORT SocketDescriptor
 	unsigned short port;
 
 	/// The local network card address to bind to, such as "127.0.0.1".  Pass an empty string to use INADDR_ANY.
-	char hostAddress[32];
+	/// Android 2.3.1 target ctor places socketFamily at +0x2a (42), i.e. an
+	/// extra 8 bytes after the upstream 32-byte hostAddress slot.
+	char hostAddress[40];
 
 	/// IP version: For IPV4, use AF_INET (default). For IPV6, use AF_INET6. To autoselect, use AF_UNSPEC.
 	/// IPV6 is the newer internet protocol. Instead of addresses such as natpunch.jenkinssoftware.com, you may have an address such as fe80::7c:31f7:fec4:27de%14.
@@ -172,7 +174,12 @@ struct RAK_DLL_EXPORT SocketDescriptor
 
 
 
+#if defined(ANDROID)
+	unsigned char remotePortRakNetWasStartedOn_PS3_PSP2;
+	bool isEncrypted;
+#else
 	unsigned short remotePortRakNetWasStartedOn_PS3_PSP2;
+#endif
 
 	// Required for Google chrome
 	_PP_Instance_ chromeInstance;
@@ -182,6 +189,9 @@ struct RAK_DLL_EXPORT SocketDescriptor
 
 	/// XBOX only: set IPPROTO_VDP if you want to use VDP. If enabled, this socket does not support broadcast to 255.255.255.255
 	unsigned int extraSocketOptions;
+	/// Target ctor writes the 8-byte constant {0,1} at +0x38 (extraSocketOptions
+	/// at 0x38, this field at 0x3c); the name/semantics are not recovered.
+	unsigned int unknownField0x3c;
 };
 
 extern bool NonNumericHostString( const char *host );
@@ -217,6 +227,14 @@ struct RAK_DLL_EXPORT SystemAddress
 
 		sockaddr_in addr4;
 	} address;
+
+#if RAKNET_KLEI_SYSTEMADDRESS_VPORT
+	/// Klei fork, Android builds only: virtual port carried alongside the real one.
+	/// Sits at +10h, which pushes debugPort to +12h and systemIndex to +14h (sizeof 18h).
+	/// Accessors in the shipped binary: GetVPort/GetVPortNetworkOrder/SetVPortHostOrder/
+	/// SetVPortNetworkOrder. See RakNetDefines.h and KLEI_DELTA.md §1.2.
+	unsigned short vPort;
+#endif
 
 	/// This is not used internally, but holds a copy of the port held in the address union, so for debugging it's easier to check what port is being held
 	unsigned short debugPort;
@@ -287,6 +305,21 @@ struct RAK_DLL_EXPORT SystemAddress
 
 	/// \internal Sets the port. The port value should already be in network order.
 	void SetPortNetworkOrder(unsigned short s);
+
+#if RAKNET_KLEI_SYSTEMADDRESS_VPORT
+	/// Klei fork, Android builds only: virtual port accessors. The stored field is
+	/// in network order (GetVPortNetworkOrder is a raw load, GetVPort byte-swaps);
+	/// evidence: target symbols GetVPort@0xa253c8, SetVPortHostOrder@0xa253e0.
+	unsigned short GetVPort(void) const;
+	unsigned short GetVPortNetworkOrder(void) const;
+	void SetVPortHostOrder(unsigned short s);
+	void SetVPortNetworkOrder(unsigned short s);
+#endif
+
+	/// Klei fork: IPv4-address word accessors (target IPToNetworkOrderUint32@0xa25d08
+	/// returns the raw network-order word; IPToHostOrderUint32@0xa25d10 byte-swaps).
+	unsigned int IPToHostOrderUint32(void) const;
+	unsigned int IPToNetworkOrderUint32(void) const;
 
 	/// Old version, for crap platforms that don't support newer socket functions
 	bool SetBinaryAddress(const char *str, char portDelineator=':');
@@ -393,7 +426,7 @@ struct RAK_DLL_EXPORT AddressOrGUID
 		systemAddress=input;
 	}
 	AddressOrGUID( Packet *packet );
-	AddressOrGUID( const RakNetGUID& input )
+	AddressOrGUID( const RakNetGUID& input ) __attribute__((used))
 	{
 		rakNetGuid=input;
 		systemAddress=UNASSIGNED_SYSTEM_ADDRESS;

@@ -16,6 +16,9 @@ LocklessUint32_t::LocklessUint32_t()
 {
 	value=0;
 }
+LocklessUint32_t::~LocklessUint32_t()
+{
+}
 LocklessUint32_t::LocklessUint32_t(uint32_t initial)
 {
 	value=initial;

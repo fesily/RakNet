@@ -22,6 +22,31 @@
 
 using namespace RakNet;
 
+#if defined(__ANDROID__)
+RakString::RakString(const char *input)
+{
+	if (input == 0 || input[0] == 0)
+	{
+		sharedString = &emptyString;
+		return;
+	}
+	size_t len = strlen(input) + 1;
+	Allocate(len);
+	memcpy(sharedString->c_str, input, len);
+}
+RakString::RakString(const unsigned char *input)
+{
+	if (input == 0 || input[0] == 0)
+	{
+		sharedString = &emptyString;
+		return;
+	}
+	size_t len = strlen((const char *) input) + 1;
+	Allocate(len);
+	memcpy(sharedString->c_str, input, len);
+}
+#endif
+
 //DataStructures::MemoryPool<RakString::SharedString> RakString::pool;
 RakString::SharedString RakString::emptyString={0,0,0,(char*) "",(char*) ""};
 //RakString::SharedString *RakString::sharedStringFreeList=0;
@@ -39,10 +64,28 @@ public:
 
 static RakStringCleanup cleanup;
 
+static SimpleMutex *kleiRakStringPoolMutex = 0;
+
+void RakNet::RakString::Initialize(void)
+{
+	// Target 0x93e690: allocate a SimpleMutex and publish it. Kept separate
+	// from GetPoolMutex()'s static so a matching Finalize() cannot dangle.
+	kleiRakStringPoolMutex = new SimpleMutex;
+}
+void RakNet::RakString::Finalize(void)
+{
+	// Target 0x93e6d4: delete the mutex if present and clear the pointer.
+	if (kleiRakStringPoolMutex)
+		delete kleiRakStringPoolMutex;
+	kleiRakStringPoolMutex = 0;
+}
+
 SimpleMutex& GetPoolMutex(void)
 {
-	static SimpleMutex poolMutex;
-	return poolMutex;
+	// Target 0x93e70c: `adrp x8,<got>; ldr x0,[x8,#1464]; ret` loads the
+	// Initialize()-published global mutex pointer (not a local static with a
+	// __cxa_guard). LockMutex/UnlockMutex tail-call SimpleMutex::{Lock,Unlock}.
+	return *kleiRakStringPoolMutex;
 }
 
 int RakNet::RakString::RakStringComp( RakString const &key, RakString const &data )
@@ -72,15 +115,31 @@ RakString::RakString(unsigned char input)
 	str[1]=0;
 	Assign(str);
 }
+#if !defined(__ANDROID__)
 RakString::RakString(const unsigned char *format, ...){
 	va_list ap;
 	va_start(ap, format);
 	Assign((const char*) format,ap);
+	va_end(ap);
 }
 RakString::RakString(const char *format, ...){
 	va_list ap;
 	va_start(ap, format);
 	Assign(format,ap);
+	va_end(ap);
+}
+#endif
+RakStringF::RakStringF(const unsigned char *format, ...){
+	va_list ap;
+	va_start(ap, format);
+	Assign((const char*) format,ap);
+	va_end(ap);
+}
+RakStringF::RakStringF(const char *format, ...){
+	va_list ap;
+	va_start(ap, format);
+	Assign(format,ap);
+	va_end(ap);
 }
 RakString::RakString( const RakString & rhs)
 {
@@ -1048,8 +1107,7 @@ RakNet::RakString RakString::FormatForPUTOrPost(const char* type, const char* ur
 			"Host: %s\r\n"
 			"Content-Type: %s\r\n"
 			"Content-Length: %u\r\n"
-			"\r\n"
-			"%s",
+			"\r\n",
 			type,
 			remotePath.C_String(),
 			extraHeaders,
@@ -1057,8 +1115,8 @@ RakNet::RakString RakString::FormatForPUTOrPost(const char* type, const char* ur
 			contentType,
 			//bodyEncoded.GetLength(),
 			//bodyEncoded.C_String());
-			strlen(body),
-			body);
+			strlen(body));
+		out += body;
 	}
 	else
 	{
@@ -1066,16 +1124,15 @@ RakNet::RakString RakString::FormatForPUTOrPost(const char* type, const char* ur
 			"Host: %s\r\n"
 			"Content-Type: %s\r\n"
 			"Content-Length: %u\r\n"
-			"\r\n"
-			"%s",
+			"\r\n",
 			type,
 			remotePath.C_String(),
 			host.C_String(),
 			contentType,
 			//bodyEncoded.GetLength(),
 			//bodyEncoded.C_String());
-			strlen(body),
-			body);
+			strlen(body));
+		out += body;
 	}
 
 	return out;

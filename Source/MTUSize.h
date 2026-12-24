@@ -30,7 +30,10 @@
 
 
 
-#define MAXIMUM_MTU_SIZE 1492
+// Klei engine build: the shipped DST Windows/macOS binaries use 1200, proven by
+// the RNS2 recv prologue (`mov r8d,4B0h`) and by RNS2RecvStruct's SystemAddress
+// landing at +4B4h. 1492 is the upstream default.
+#define MAXIMUM_MTU_SIZE 1200
 
 
 #define MINIMUM_MTU_SIZE 400

@@ -71,6 +71,10 @@ namespace RakNet
 		/// \param[in] lengthInBytes Size of the \a _data.
 		/// \param[in] _copyData true or false to make a copy of \a _data or not.
 		BitStream( unsigned char* _data, const unsigned int lengthInBytes, bool _copyData );
+		/// Klei fork (target 0x8f35ec): same as the 3-arg ctor but the caller
+		/// supplies numberOfBitsUsed explicitly while lengthInBytes gives the
+		/// buffer/allocation size.
+		BitStream( unsigned char* _data, const unsigned int lengthInBytes, const unsigned int numberOfBitsUsed, bool _copyData );
 
 		// Destructor
 		~BitStream();
@@ -700,6 +704,19 @@ namespace RakNet
 			WriteCompressed((const char*) inTemplateVar);
 		}
 
+#if defined(__ANDROID__)
+		void WriteCompressedNetworkUInt32(const unsigned int &value)
+		{
+			if (IsNetworkOrderInternal())
+				WriteCompressed((const unsigned char *) &value, 32, true);
+			else
+			{
+				unsigned char reversed[4];
+				ReverseBytes((unsigned char *) &value, reversed, 4);
+				WriteCompressed(reversed, 32, true);
+			}
+		}
+#endif
 		/// ---- Member function template specialization declarations ----
 		// Used for VC7
 #if defined(_MSC_VER) && _MSC_VER == 1300
@@ -1884,7 +1901,8 @@ namespace RakNet
 		if (allowOutsideRange)
 		{
 			bool isOutsideRange;
-			Read(isOutsideRange);
+			if (Read(isOutsideRange) == false)
+				return false;
 			if (isOutsideRange)
 				return Read(value);
 		}

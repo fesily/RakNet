@@ -168,7 +168,7 @@ namespace RakNet
 #else
 		(void) file;
 		(void) line;
-		return new Type[count];
+		return new Type[(size_t)count];
 #endif
 
 	}

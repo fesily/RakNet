@@ -203,7 +203,7 @@ bool RakNetCommandParser::OnCommand(const char *command, unsigned numParameters,
 	}
 	else if (strcmp(command, "Ping2")==0)
 	{
-		peer->Ping(parameterList[0], (unsigned short) atoi(parameterList[1]), atoi(parameterList[2])!=0);
+		peer->Ping(parameterList[0], (unsigned short) atoi(parameterList[1]), atoi(parameterList[2])!=0, false, std::string(), 0);
 		ReturnResult(command, transport, systemAddress);
 	}
 	else if (strcmp(command, "GetAveragePing")==0)

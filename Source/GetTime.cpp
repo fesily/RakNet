@@ -47,6 +47,8 @@
 RakNet::TimeUS initialTime;
 #endif
 
+// Klei Android target BSS layout: `initialized` sits at page offset 0xa8.
+static char kleiInitializedBssPad[168] __attribute__((used));
 static bool initialized=false;
 
 #if defined(GET_TIME_SPIKE_LIMIT) && GET_TIME_SPIKE_LIMIT>0

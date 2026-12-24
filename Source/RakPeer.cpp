@@ -17,6 +17,7 @@
 
 #include "RakNetDefines.h"
 #include "RakPeer.h"
+#include "RakPeerSocket.h"
 #include "RakNetTypes.h"
 
 #ifdef _WIN32
@@ -62,6 +63,46 @@
 #define CAT_AUDIT_PRINTF(...) printf(__VA_ARGS__)
 #else
 #define CAT_AUDIT_PRINTF(...)
+#endif
+
+#if defined(ANDROID)
+#include <eos_p2p_types.h>
+extern void *cLoggerSingleton __asm__("_ZN4Util10cSingletonI7cLoggerE9mInstanceE") __attribute__((weak));
+extern "C" void KleiLoggerLog(void *, int, int, const char *, ...) __asm__("_ZN21cLoggerImplementation3LogENS_9eLogLevelEN7LogType4TypeEPKcz") __attribute__((weak));
+extern "C" std::string EpicManagerConvertProductUserId(EOS_ProductUserId userId) __asm__("_ZN11EpicManager20ConvertProductUserIdEP24EOS_ProductUserIdDetails") __attribute__((weak));
+extern "C" EOS_EResult EpicManagerSend(EOS_ProductUserId userId, unsigned char channel, const void *data, unsigned int length, EOS_EPacketReliability reliability) __asm__("_ZN11EpicManager4SendEP24EOS_ProductUserIdDetailshPKvj22EOS_EPacketReliability") __attribute__((weak));
+extern "C" EOS_EResult EpicManagerReceive(unsigned char gameIndex, char **dataOut, unsigned int *lengthOut, EOS_ProductUserIdDetails **userIdOut) __asm__("_ZN11EpicManager7ReceiveEhPPcPjPP24EOS_ProductUserIdDetails") __attribute__((weak));
+extern "C" EOS_EResult EpicManagerAcceptConnectionUserId(EOS_ProductUserId userId) __asm__("_ZN11EpicManager16AcceptConnectionEP24EOS_ProductUserIdDetails") __attribute__((weak));
+extern "C" EOS_EResult EpicManagerAcceptConnectionInfo(const EOS_P2P_OnIncomingConnectionRequestInfo *info) __asm__("_ZN11EpicManager16AcceptConnectionEPK43_tagEOS_P2P_OnIncomingConnectionRequestInfo") __attribute__((weak));
+extern "C" EOS_EResult EpicManagerCloseConnection(EOS_ProductUserId userId) __asm__("_ZN11EpicManager15CloseConnectionEP24EOS_ProductUserIdDetails") __attribute__((weak));
+extern "C" EOS_NotificationId EpicManagerAddNotifyPeerConnectionRequest(void *context, EOS_P2P_OnIncomingConnectionRequestCallback callback) __asm__("_ZN11EpicManager30AddNotifyPeerConnectionRequestEPvPFvPK43_tagEOS_P2P_OnIncomingConnectionRequestInfoE") __attribute__((weak));
+extern "C" EOS_NotificationId EpicManagerAddNotifyPeerConnectionEstablished(void *context, EOS_P2P_OnPeerConnectionEstablishedCallback callback) __asm__("_ZN11EpicManager34AddNotifyPeerConnectionEstablishedEPvPFvPK43_tagEOS_P2P_OnPeerConnectionEstablishedInfoE") __attribute__((weak));
+extern "C" EOS_NotificationId EpicManagerAddNotifyPeerConnectionInterrupted(void *context, EOS_P2P_OnPeerConnectionInterruptedCallback callback) __asm__("_ZN11EpicManager34AddNotifyPeerConnectionInterruptedEPvPFvPK43_tagEOS_P2P_OnPeerConnectionInterruptedInfoE") __attribute__((weak));
+extern "C" EOS_NotificationId EpicManagerAddNotifyPeerConnectionClosed(void *context, EOS_P2P_OnRemoteConnectionClosedCallback callback) __asm__("_ZN11EpicManager29AddNotifyPeerConnectionClosedEPvPFvPK40_tagEOS_P2P_OnRemoteConnectionClosedInfoE") __attribute__((weak));
+extern "C" void EpicManagerRemoveNotifyPeerConnectionRequest(EOS_NotificationId id) __asm__("_ZN11EpicManager33RemoveNotifyPeerConnectionRequestEm") __attribute__((weak));
+extern "C" void EpicManagerRemoveNotifyPeerConnectionEstablished(EOS_NotificationId id) __asm__("_ZN11EpicManager37RemoveNotifyPeerConnectionEstablishedEm") __attribute__((weak));
+extern "C" void EpicManagerRemoveNotifyPeerConnectionInterrupted(EOS_NotificationId id) __asm__("_ZN11EpicManager37RemoveNotifyPeerConnectionInterruptedEm") __attribute__((weak));
+extern "C" void EpicManagerRemoveNotifyPeerConnectionClosed(EOS_NotificationId id) __asm__("_ZN11EpicManager32RemoveNotifyPeerConnectionClosedEm") __attribute__((weak));
+extern "C" void *__emutls_get_address(void *) noexcept;
+extern char kleiEmutlsDedicatedServerMode __asm__("__emutls_v._ZN16cApplicationBase20mDedicatedServerModeE") __attribute__((weak));
+namespace
+{
+struct ScopedKleiDedicatedServerMode
+{
+	uint32_t saved;
+	__attribute__((always_inline)) explicit ScopedKleiDedicatedServerMode(const cGameBase *game) noexcept
+	{
+		uint32_t value = *reinterpret_cast<const uint32_t *>(reinterpret_cast<const char *>(game) + 0x30);
+		uint32_t *slot = reinterpret_cast<uint32_t *>(__emutls_get_address(&kleiEmutlsDedicatedServerMode));
+		saved = *slot;
+		*slot = value;
+	}
+	__attribute__((always_inline)) ~ScopedKleiDedicatedServerMode() noexcept
+	{
+		*reinterpret_cast<uint32_t *>(__emutls_get_address(&kleiEmutlsDedicatedServerMode)) = saved;
+	}
+};
+}
 #endif
 
 namespace RakNet
@@ -199,6 +240,11 @@ RakPeer::RakPeer()
 	_cookie_jar = 0;
 #endif
 
+#if RAKNET_KLEI_RAKPEER_ANDROID_LAYOUT
+	networkManager = 0;
+	gameBase = 0;
+#endif
+
 	StringCompressor::AddReference();
 	RakNet::StringTable::AddReference();
 	WSAStartupSingleton::AddRef();
@@ -233,6 +279,7 @@ RakPeer::RakPeer()
 	allowConnectionResponseIPMigration = false;
 	//incomingPasswordLength=outgoingPasswordLength=0;
 	incomingPasswordLength=0;
+	incomingPassword[0]=0;
 	splitMessageProgressInterval=0;
 	//unreliableTimeout=0;
 	unreliableTimeout=1000;
@@ -245,6 +292,8 @@ RakPeer::RakPeer()
 #ifdef _DEBUG
 	// Wait longer to disconnect in debug so I don't get disconnected while tracing
 	defaultTimeoutTime=30000;
+#elif defined(ANDROID)
+	defaultTimeoutTime=15000;
 #else
 	defaultTimeoutTime=10000;
 #endif
@@ -311,6 +360,11 @@ RakPeer::RakPeer()
 	quitAndDataEvents.InitEvent();
 	limitConnectionFrequencyFromTheSameIP=false;
 	ResetSendReceipt();
+#if defined(ANDROID)
+	pendingKeyRequests.Clear(true, _FILE_AND_LINE_);
+	void *logger = reinterpret_cast<char *>(cLoggerSingleton) + 8;
+	KleiLoggerLog(logger, 0, 1, "[RakPeer] Created peer with GUID %s", myGuid.ToString());
+#endif
 }
 
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -369,8 +423,9 @@ RakPeer::~RakPeer()
 // \param[in] socketDescriptorCount The size of the \a socketDescriptors array.  Pass 1 if you are not sure what to pass.
 // \return False on failure (can't create socket or thread), true on success.
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-StartupResult RakPeer::Startup( unsigned int maxConnections, SocketDescriptor *socketDescriptors, unsigned socketDescriptorCount, int threadPriority )
+StartupResult RakPeer::Startup( unsigned int maxConnections, SocketDescriptor *socketDescriptors, unsigned socketDescriptorCount, int threadPriority, bool bExtra )
 {
+	(void) bExtra;
 	if (IsActive())
 		return RAKNET_ALREADY_STARTED;
 
@@ -386,7 +441,7 @@ StartupResult RakPeer::Startup( unsigned int maxConnections, SocketDescriptor *s
 	{
 
 
-#if   defined(_WIN32)
+#if   defined(_WIN32) || defined(ANDROID)
 		threadPriority=0;
 
 
@@ -400,10 +455,12 @@ StartupResult RakPeer::Startup( unsigned int maxConnections, SocketDescriptor *s
 
 	FillIPList();
 
+#if !defined(ANDROID)
 	if (myGuid==UNASSIGNED_RAKNET_GUID)
 	{
 		rnr.SeedMT( GenerateSeedFromGuid() );
 	}
+#endif
 
 	//RakPeerAndIndex rpai[32];
 	//RakAssert(socketDescriptorCount<32);
@@ -471,7 +528,44 @@ StartupResult RakPeer::Startup( unsigned int maxConnections, SocketDescriptor *s
 		}
 		*/
 
+#if defined(ANDROID)
+		unsigned int descriptorTag = socketDescriptors[i].unknownField0x3c;
+		if ((descriptorTag & ~1u) == 6)
+		{
+			uint8_t *networkManagerBytes = reinterpret_cast<uint8_t *>(networkManager);
+			if (networkManagerBytes[0x29b] && !networkManagerBytes[0x209])
+			{
+				unsigned char gameIndex = (unsigned char) GetGameIndex();
+				SystemAddress socketAddress(socketDescriptors[i].hostAddress);
+				void *logger = reinterpret_cast<char *>(cLoggerSingleton) + 8;
+				KleiLoggerLog(logger, 0, 1, "[Mobile]CreateEOSSocket[%d]:%s",
+					(int) gameIndex, socketAddress.ToString(true, '|'));
+				RakPeerSocket *eosSocket = new RakPeerSocket;
+				eosSocket->socketType = (SocketType) descriptorTag;
+				eosSocket->peer = this;
+				eosSocket->eosSocketIndex = (uint32_t) i;
+				eosSocket->eosNetConnections = new DataStructures::List<RakPeerSocket::EOSNetConn>();
+				eosSocket->eosNotifyRequest = EpicManagerAddNotifyPeerConnectionRequest(0, EosOnIncomingConnectionRequest);
+				eosSocket->eosNotifyEstablished = EpicManagerAddNotifyPeerConnectionEstablished(eosSocket, EosOnPeerConnectionEstablished);
+				eosSocket->eosNotifyInterrupted = EpicManagerAddNotifyPeerConnectionInterrupted(eosSocket, EosOnPeerConnectionInterrupted);
+				eosSocket->eosNotifyClosed = EpicManagerAddNotifyPeerConnectionClosed(eosSocket, EosOnRemoteConnectionClosed);
+				socketList.Push(eosSocket, _FILE_AND_LINE_);
+				continue;
+			}
+			socketDescriptorCount--;
+			continue;
+		}
+		if (descriptorTag != 1)
+		{
+			socketDescriptorCount--;
+			continue;
+		}
+#endif
+
 		RakNetSocket2 *r2 = RakNetSocket2Allocator::AllocRNS2();
+#if defined(ANDROID)
+		r2->SetEncryptedSocket(socketDescriptors[i].isEncrypted);
+#endif
 		r2->SetUserConnectionSocketIndex(i);
 		#if defined(__native_client__)
 		NativeClientBindParameters ncbp;
@@ -569,7 +663,27 @@ StartupResult RakPeer::Startup( unsigned int maxConnections, SocketDescriptor *s
 #endif
 		*/
 
-		socketList.Push(r2, _FILE_AND_LINE_ );
+#if defined(ANDROID)
+		if (socketDescriptors[i].isEncrypted)
+		{
+			RakPeerSocket *xboxSocket = new RakPeerSocket;
+			xboxSocket->socketType = SOCKET_TYPE_XBOX;
+			xboxSocket->peer = this;
+			xboxSocket->inner = r2;
+			xboxSocket->xboxConnections = new DataStructures::List<RakPeerSocket::XboxConn>();
+			socketList.Push(xboxSocket, _FILE_AND_LINE_);
+		}
+		else
+		{
+			RakPeerSocket *rakSocket = new RakPeerSocket;
+			rakSocket->socketType = SOCKET_TYPE_RAK;
+			rakSocket->peer = this;
+			rakSocket->inner = r2;
+			socketList.Push(rakSocket, _FILE_AND_LINE_);
+		}
+#else
+		socketList.Push(CreateRakSocket(this, r2), _FILE_AND_LINE_ );
+#endif
 
 	}
 
@@ -577,7 +691,11 @@ StartupResult RakPeer::Startup( unsigned int maxConnections, SocketDescriptor *s
 	for (i=0; i<socketDescriptorCount; i++)
 	{
 		if (socketList[i]->IsBerkleySocket())
-			((RNS2_Berkley*) socketList[i])->CreateRecvPollingThread(threadPriority);
+#if defined(ANDROID)
+			((RNS2_Berkley*) GetRakSocket(socketList[i]))->CreateRecvPollingThread(threadPriority, -1);
+#else
+			((RNS2_Berkley*) GetRakSocket(socketList[i]))->CreateRecvPollingThread(threadPriority);
+#endif
 	}
 #endif
 
@@ -589,7 +707,7 @@ StartupResult RakPeer::Startup( unsigned int maxConnections, SocketDescriptor *s
 #if !defined(__native_client__) && !defined(WINDOWS_STORE_RT)
 		if (socketList[0]->IsBerkleySocket())
 		{
-			unsigned short port = ((RNS2_Berkley*)socketList[0])->GetBoundAddress().GetPort();
+			unsigned short port = ((RNS2_Berkley*)GetRakSocket(socketList[0]))->GetBoundAddress().GetPort();
 			ipList[i].SetPortHostOrder(port);
 
 		}
@@ -670,7 +788,13 @@ StartupResult RakPeer::Startup( unsigned int maxConnections, SocketDescriptor *s
 
 
 
+#if defined(ANDROID)
+					char threadName[64];
+					sprintf(threadName, "Rak_UpdateNetworkLoop_%p", this);
+					errorCode = RakNet::RakThread::Create(UpdateNetworkLoop, this, threadName, threadPriority, -1);
+#else
 					errorCode = RakNet::RakThread::Create(UpdateNetworkLoop, this, threadPriority);
+#endif
 
 
 					if ( errorCode != 0 )
@@ -989,37 +1113,47 @@ void RakPeer::GetIncomingPassword( char* passwordData, int *passwordDataLength  
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 ConnectionAttemptResult RakPeer::Connect( const char* host, unsigned short remotePort, const char *passwordData, int passwordDataLength, PublicKey *publicKey, unsigned connectionSocketIndex, unsigned sendConnectionAttemptCount, unsigned timeBetweenSendConnectionAttemptsMS, RakNet::TimeMS timeoutTime )
 {
-	// If endThreads is true here you didn't call Startup() first.
+	return Connect( host, remotePort, 0, passwordData, passwordDataLength, publicKey, connectionSocketIndex, sendConnectionAttemptCount, timeBetweenSendConnectionAttemptsMS, timeoutTime );
+}
+ConnectionAttemptResult RakPeer::Connect( const char* host, unsigned short remotePort, unsigned short vPort, const char *passwordData, int passwordDataLength, PublicKey *publicKey, unsigned connectionSocketIndex, unsigned sendConnectionAttemptCount, unsigned timeBetweenSendConnectionAttemptsMS, RakNet::TimeMS timeoutTime )
+{
 	if ( host == 0 || endThreads || connectionSocketIndex>=socketList.Size() )
 		return INVALID_PARAMETER;
 
 	RakAssert(remotePort!=0);
 
-	connectionSocketIndex=GetRakNetSocketFromUserConnectionSocketIndex(connectionSocketIndex);
-
+	// Target Connect: find the socketList entry whose inner user-connection index matches.
+	unsigned int foundIndex = (unsigned int) -1;
+	unsigned int i;
+	for (i=0; i < socketList.Size(); i++)
+	{
+		RakPeerSocket *s = socketList[i];
+		if (IsRakSocket(s) || IsXboxSocket(s))
+		{
+			if (s->inner->GetUserConnectionSocketIndex() == connectionSocketIndex)
+			{
+				foundIndex = i;
+				break;
+			}
+		}
+		else if ((int) s->eosSocketIndex == (int) connectionSocketIndex)
+		{
+			foundIndex = i;
+			break;
+		}
+	}
 	if (passwordDataLength>255)
 		passwordDataLength=255;
 
 	if (passwordData==0)
 		passwordDataLength=0;
 
-	// Not threadsafe but it's not important enough to lock.  Who is going to change the password a lot during runtime?
-	// It won't overflow at least because outgoingPasswordLength is an unsigned char
-//	if (passwordDataLength>0)
-//		memcpy(outgoingPassword, passwordData, passwordDataLength);
-//	outgoingPasswordLength=(unsigned char) passwordDataLength;
-
-	// 04/02/09 - Can't remember why I disabled connecting to self, but it seems to work
-	// Connecting to ourselves in the same instance of the program?
-//	if ( ( strcmp( host, "127.0.0.1" ) == 0 || strcmp( host, "0.0.0.0" ) == 0 ) && remotePort == mySystemAddress[0].port )
-//		return false;
-
-	return SendConnectionRequest( host, remotePort, passwordData, passwordDataLength, publicKey, connectionSocketIndex, 0, sendConnectionAttemptCount, timeBetweenSendConnectionAttemptsMS, timeoutTime);
+	return _InternalSendConnectionRequest( host, remotePort, vPort, passwordData, passwordDataLength, publicKey, foundIndex, 0, sendConnectionAttemptCount, timeBetweenSendConnectionAttemptsMS, timeoutTime, socketList[foundIndex] );
 }
 
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-ConnectionAttemptResult RakPeer::ConnectWithSocket(const char* host, unsigned short remotePort, const char *passwordData, int passwordDataLength, RakNetSocket2* socket, PublicKey *publicKey, unsigned sendConnectionAttemptCount, unsigned timeBetweenSendConnectionAttemptsMS, RakNet::TimeMS timeoutTime)
+ConnectionAttemptResult RakPeer::ConnectWithSocket(const char* host, unsigned short remotePort, const char *passwordData, int passwordDataLength, RakPeerSocket* socket, PublicKey *publicKey, unsigned sendConnectionAttemptCount, unsigned timeBetweenSendConnectionAttemptsMS, RakNet::TimeMS timeoutTime)
 {
 	if ( host == 0 || endThreads || socket == 0 )
 		return INVALID_PARAMETER;
@@ -1030,7 +1164,7 @@ ConnectionAttemptResult RakPeer::ConnectWithSocket(const char* host, unsigned sh
 	if (passwordData==0)
 		passwordDataLength=0;
 
-	return SendConnectionRequest( host, remotePort, passwordData, passwordDataLength, publicKey, 0, 0, sendConnectionAttemptCount, timeBetweenSendConnectionAttemptsMS, timeoutTime, socket );
+	return _InternalSendConnectionRequest( host, remotePort, 0, passwordData, passwordDataLength, publicKey, 0, 0, sendConnectionAttemptCount, timeBetweenSendConnectionAttemptsMS, timeoutTime, socket );
 
 }
 
@@ -1054,7 +1188,7 @@ void RakPeer::Shutdown( unsigned int blockDuration, unsigned char orderingChanne
 		{
 			// remoteSystemList in user thread
 			if (remoteSystemList[i].isActive)
-				NotifyAndFlagForShutdown(remoteSystemList[i].systemAddress, false, orderingChannel, disconnectionNotificationPriority);
+				NotifyAndFlagForShutdown(remoteSystemList[i].systemAddress, false, orderingChannel, disconnectionNotificationPriority, ID_DISCONNECTION_NOTIFICATION);
 		}
 
 		time = RakNet::GetTimeMS();
@@ -1106,7 +1240,7 @@ void RakPeer::Shutdown( unsigned int blockDuration, unsigned char orderingChanne
 	{
 		if (socketList[i]->IsBerkleySocket())
 		{
-			((RNS2_Berkley *)socketList[i])->SignalStopRecvPollingThread();
+			((RNS2_Berkley *)GetRakSocket(socketList[i]))->SignalStopRecvPollingThread();
 		}
 	}
 #endif
@@ -1115,7 +1249,7 @@ void RakPeer::Shutdown( unsigned int blockDuration, unsigned char orderingChanne
 	// Get recvfrom to unblock
 	for (i=0; i < socketList.Size(); i++)
 	{
-		if (SocketLayer::SendTo(socketList[i], (const char*) &i,1,socketList[i]->GetBoundAddress(), _FILE_AND_LINE_)!=0)
+		if (SocketLayer::SendTo(GetRakSocket(socketList[i]), (const char*) &i,1,socketList[i]->GetBoundAddress(), _FILE_AND_LINE_)!=0)
 			break;
 	}
 	*/
@@ -1133,7 +1267,7 @@ void RakPeer::Shutdown( unsigned int blockDuration, unsigned char orderingChanne
 		// Get recvfrom to unblock
 		for (i=0; i < socketList.Size(); i++)
 		{
-			SocketLayer::SendTo(socketList[i], (const char*) &i,1,socketList[i]->GetBoundAddress(), _FILE_AND_LINE_);
+			SocketLayer::SendTo(GetRakSocket(socketList[i]), (const char*) &i,1,socketList[i]->GetBoundAddress(), _FILE_AND_LINE_);
 		}
 
 		RakSleep(30);
@@ -1145,7 +1279,7 @@ void RakPeer::Shutdown( unsigned int blockDuration, unsigned char orderingChanne
 	{
 		if (socketList[i]->IsBerkleySocket())
 		{
-			((RNS2_Berkley *)socketList[i])->BlockOnStopRecvPollingThread();
+			((RNS2_Berkley *)GetRakSocket(socketList[i]))->BlockOnStopRecvPollingThread();
 		}
 	}
 #endif
@@ -1194,7 +1328,7 @@ void RakPeer::Shutdown( unsigned int blockDuration, unsigned char orderingChanne
 	}
 	*/
 
-	DerefAllSockets();
+	DerefAllSocketsOutOfLine();
 
 	ClearBufferedCommands();
 	ClearBufferedPackets();
@@ -1497,9 +1631,9 @@ Packet* RakPeer::Receive( void )
 		while (1)
 		{
 			recvFromStruct=bufferedPackets.Allocate( _FILE_AND_LINE_ );
-			recvFromStruct->s=socketList[i]->s;
-			recvFromStruct->remotePortRakNetWasStartedOn_PS3=socketList[i]->remotePortRakNetWasStartedOn_PS3_PSP2;
-			recvFromStruct->extraSocketOptions=socketList[i]->extraSocketOptions;
+			recvFromStruct->s=GetRakSocket(socketList[i])->s;
+			recvFromStruct->remotePortRakNetWasStartedOn_PS3=GetRakSocket(socketList[i])->remotePortRakNetWasStartedOn_PS3_PSP2;
+			recvFromStruct->extraSocketOptions=GetRakSocket(socketList[i])->extraSocketOptions;
 			SocketLayer::RecvFromBlocking(
 				recvFromStruct->s, this, recvFromStruct->remotePortRakNetWasStartedOn_PS3,
 				recvFromStruct->extraSocketOptions, recvFromStruct->data, &recvFromStruct->bytesRead, &recvFromStruct->systemAddress, &recvFromStruct->timeRead);
@@ -1579,7 +1713,13 @@ Packet* RakPeer::Receive( void )
 				packet=0;
 				break;
 			}
+			else if (pluginResult==RR_STOP_PROCESSING_AND_RETURN)
+			{
+				return 0;
+			}
 		}
+		if (packet == 0)
+			continue;
 
 		for (i=0; i < pluginListNTS.Size(); i++)
 		{
@@ -1594,6 +1734,10 @@ Packet* RakPeer::Receive( void )
 			{
 				packet=0;
 				break;
+			}
+			else if (pluginResult==RR_STOP_PROCESSING_AND_RETURN)
+			{
+				return 0;
 			}
 		}
 	
@@ -1649,32 +1793,13 @@ unsigned int RakPeer::GetMaximumNumberOfPeers( void ) const
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 void RakPeer::CloseConnection( const AddressOrGUID target, bool sendDisconnectionNotification, unsigned char orderingChannel, PacketPriority disconnectionNotificationPriority )
 {
-	/*
-	// This only be called from the user thread, for the user shutting down.
-	// From the network thread, this should occur because of ID_DISCONNECTION_NOTIFICATION and ID_CONNECTION_LOST
-	unsigned j;
-	for (j=0; j < messageHandlerList.Size(); j++)
-	{
-		messageHandlerList[j]->OnClosedConnection(
-			target.systemAddress==UNASSIGNED_SYSTEM_ADDRESS ? GetSystemAddressFromGuid(target.rakNetGuid) : target.systemAddress,
-			target.rakNetGuid==UNASSIGNED_RAKNET_GUID ? GetGuidFromSystemAddress(target.systemAddress) : target.rakNetGuid,
-			LCR_CLOSED_BY_USER);
-	}
-	*/
+	unsigned char reason = ID_DISCONNECTION_NOTIFICATION;
+	CloseConnectionInternal(target, sendDisconnectionNotification, false, orderingChannel, disconnectionNotificationPriority, reason);
 
-	CloseConnectionInternal(target, sendDisconnectionNotification, false, orderingChannel, disconnectionNotificationPriority);
-
-	// 12/14/09 Return ID_CONNECTION_LOST when calling CloseConnection with sendDisconnectionNotification==false, elsewise it is never returned
-	if (sendDisconnectionNotification==false && GetConnectionState(target)==IS_CONNECTED)
+	if (sendDisconnectionNotification==false && GetConnectionState(AddressOrGUID(target))==IS_CONNECTED)
 	{
-		Packet *packet=AllocPacket(sizeof( char ), _FILE_AND_LINE_);
-		packet->data[ 0 ] = ID_CONNECTION_LOST; // DeadConnection
-		packet->guid = target.rakNetGuid==UNASSIGNED_RAKNET_GUID ? GetGuidFromSystemAddress(target.systemAddress) : target.rakNetGuid;
-		packet->systemAddress = target.systemAddress==UNASSIGNED_SYSTEM_ADDRESS ? GetSystemAddressFromGuid(target.rakNetGuid) : target.systemAddress;
-		packet->systemAddress.systemIndex = (SystemIndex) GetIndexFromSystemAddress(packet->systemAddress);
-		packet->guid.systemIndex=packet->systemAddress.systemIndex;
-		packet->wasGeneratedLocally=true; // else processed twice
-		AddPacketToProducer(packet);
+		reason = ID_CONNECTION_LOST;
+		PushNotificationToProducer(AddressOrGUID(target), reason);
 	}
 }
 
@@ -1685,6 +1810,11 @@ void RakPeer::CloseConnection( const AddressOrGUID target, bool sendDisconnectio
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 void RakPeer::CancelConnectionAttempt( const SystemAddress target )
 {
+#if RAKNET_KLEI_RAKPEER_ANDROID_LAYOUT
+	connectionCancelQueueMutex.Lock();
+	connectionCancelQueue.Push(target, _FILE_AND_LINE_);
+	connectionCancelQueueMutex.Unlock();
+#else
 	unsigned int i;
 
 	// Cancel pending connection attempt, if there is one
@@ -1706,7 +1836,7 @@ void RakPeer::CancelConnectionAttempt( const SystemAddress target )
 			i++;
 	}
 	requestedConnectionQueueMutex.Unlock();
-
+#endif
 }
 
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -2087,55 +2217,133 @@ void RakPeer::Ping( const SystemAddress target )
 // onlyReplyOnAcceptingConnections: Only request a reply if the remote system has open connections
 // connectionSocketIndex Index into the array of socket descriptors passed to socketDescriptors in RakPeer::Startup() to send on.
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-bool RakPeer::Ping( const char* host, unsigned short remotePort, bool onlyReplyOnAcceptingConnections, unsigned connectionSocketIndex )
+bool RakPeer::Ping( const char* host, unsigned short remotePort, bool b1, bool b2, std::string stringData, unsigned connectionSocketIndex )
+{
+	return Ping(host, remotePort, 0, b1, b2, stringData, connectionSocketIndex);
+}
+bool RakPeer::Ping( const char* host, unsigned short remotePort, unsigned short vPort, bool b1, bool b2, std::string stringData, unsigned connectionSocketIndex )
 {
 	if ( host == 0 )
 		return false;
 
-	// If this assert hits then Startup wasn't called or the call failed.
-	RakAssert(connectionSocketIndex < socketList.Size());
-
-//	if ( IsActive() == false )
-//		return;
-
-	RakNet::BitStream bitStream( sizeof(unsigned char) + sizeof(RakNet::Time) );
-	if ( onlyReplyOnAcceptingConnections )
+	RakNet::BitStream bitStream( 9 );
+	if ( b1 )
 		bitStream.Write((MessageID)ID_UNCONNECTED_PING_OPEN_CONNECTIONS);
 	else
 		bitStream.Write((MessageID)ID_UNCONNECTED_PING);
 
 	bitStream.Write(RakNet::GetTime());
-
 	bitStream.WriteAlignedBytes((const unsigned char*) OFFLINE_MESSAGE_DATA_ID, sizeof(OFFLINE_MESSAGE_DATA_ID));
-
 	bitStream.Write(GetMyGUID());
+	RakNet::RakString pingString(stringData.c_str());
+	pingString.Serialize(&bitStream);
+	if (b2)
+		bitStream.Write1();
+	else
+		bitStream.Write0();
 
-	// No timestamp for 255.255.255.255
-	unsigned int realIndex = GetRakNetSocketFromUserConnectionSocketIndex(connectionSocketIndex);
-	/*
+#if defined(ANDROID)
+	void *logger = reinterpret_cast<char *>(cLoggerSingleton) + 8;
+	KleiLoggerLog(logger, 0, 1, "Ping: Requires offline ping resoponse %d", (int) (b2 & 1));
+#endif
 
-	SystemAddress systemAddress;
-	systemAddress.FromStringExplicitPort(host,remotePort, socketList[realIndex]->GetBoundAddress().GetIPVersion());
-	systemAddress.FixForIPVersion(socketList[realIndex]->GetBoundAddress());
-
-	unsigned i;
-	for (i=0; i < pluginListNTS.Size(); i++)
-		pluginListNTS[i]->OnDirectSocketSend((const char*)bitStream.GetData(), bitStream.GetNumberOfBitsUsed(), systemAddress);
-	SocketLayer::SendTo( socketList[realIndex], (const char*)bitStream.GetData(), (int) bitStream.GetNumberOfBytesUsed(), systemAddress, _FILE_AND_LINE_ );
-	*/
-
+	unsigned int i;
+	unsigned int foundIndex = (unsigned int) -1;
+	for (i=0; i < socketList.Size(); i++)
+	{
+		RakPeerSocket *s = socketList[i];
+		int tag = (int) s->socketType;
+		if (tag == 4 || tag == 1)
+		{
+			if (GetRakSocket(s)->GetUserConnectionSocketIndex() == connectionSocketIndex)
+			{
+				foundIndex = i;
+				break;
+			}
+		}
+		else if ((int) s->eosSocketIndex == (int) connectionSocketIndex)
+		{
+			foundIndex = i;
+			break;
+		}
+	}
 	RNS2_SendParameters bsp;
-	bsp.data = (char*) bitStream.GetData() ;
+	bsp.data = (char*) bitStream.GetData();
 	bsp.length = bitStream.GetNumberOfBytesUsed();
-	bsp.systemAddress.FromStringExplicitPort(host,remotePort, socketList[realIndex]->GetBoundAddress().GetIPVersion());
-	if (bsp.systemAddress==UNASSIGNED_SYSTEM_ADDRESS)
+	if (foundIndex >= socketList.Size())
+		return true;
+
+	RakPeerSocket *socket = socketList[foundIndex];
+	int tag = (int) socket->socketType;
+#if defined(ANDROID)
+	if ((tag & ~1) == 6 && (b2 & 1))
+	{
+		SystemAddress eosAddress;
+		eosAddress.FromStringExplicitPort(host, remotePort, 0);
+		if (eosAddress == UNASSIGNED_SYSTEM_ADDRESS)
+			return false;
+		EOS_ProductUserIdDetails *userId = 0;
+		unsigned char channel = 0;
+		unsigned char connected = 1;
+		if (socket->eosNetConnections->Size())
+		{
+			for (unsigned int j = 0; j < socket->eosNetConnections->Size(); j++)
+			{
+				if (*(*socket->eosNetConnections)[j].address == eosAddress)
+				{
+					channel = (*socket->eosNetConnections)[j].channel0x11;
+					userId = (*socket->eosNetConnections)[j].userId;
+					connected = (*socket->eosNetConnections)[j].flag0x10;
+					break;
+				}
+			}
+		}
+		if (EOS_ProductUserId_IsValid(userId) && connected != 0)
+		{
+			EOS_EResult result = EpicManagerSend(userId, channel,
+				bsp.data, (unsigned int) bsp.length,
+				EOS_EPacketReliability::EOS_PR_ReliableOrdered);
+			if (result != EOS_EResult::EOS_Success)
+			{
+				void *lg = reinterpret_cast<char *>(cLoggerSingleton) + 8;
+				KleiLoggerLog(lg, 2, 1, "[Mobile]EOS_P2P_SendPacket() Error: %s",
+					EOS_EResult_ToString(result));
+			}
+		}
+		else if (connected != 0)
+		{
+			void *lg = reinterpret_cast<char *>(cLoggerSingleton) + 8;
+			KleiLoggerLog(lg, 0, 1,
+				"[Mobile]Warning: trying to ping on a non-active EOSNetConnection; skipping");
+		}
+		else
+		{
+			void *lg = reinterpret_cast<char *>(cLoggerSingleton) + 8;
+			KleiLoggerLog(lg, 0, 1,
+				"[Mobile]Warning: trying to ping on an interrupted EOSNetConnection; skipping");
+		}
+		tag = (int) socket->socketType;
+	}
+#endif
+	if (tag != 4 && tag != 1)
+		return true;
+	RakNetSocket2 *inner = socket->inner;
+	if (inner == 0)
 		return false;
-	bsp.systemAddress.FixForIPVersion(socketList[realIndex]->GetBoundAddress());
-	unsigned i;
+
+	bsp.systemAddress.FromStringExplicitPort(host, remotePort, inner->GetBoundAddress().GetIPVersion());
+#if RAKNET_KLEI_SYSTEMADDRESS_VPORT
+	bsp.systemAddress.SetVPortHostOrder(vPort);
+#else
+	(void) vPort;
+#endif
+	if (bsp.systemAddress == UNASSIGNED_SYSTEM_ADDRESS)
+		return false;
+	bsp.systemAddress.FixForIPVersion(inner->GetBoundAddress());
+
 	for (i=0; i < pluginListNTS.Size(); i++)
 		pluginListNTS[i]->OnDirectSocketSend((const char*)bitStream.GetData(), bitStream.GetNumberOfBitsUsed(), bsp.systemAddress);
-	socketList[realIndex]->Send(&bsp, _FILE_AND_LINE_);
-
+	inner->Send(&bsp, _FILE_AND_LINE_);
 	return true;
 }
 
@@ -2382,10 +2590,15 @@ const RakNetGUID RakPeer::GetMyGUID(void) const
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 SystemAddress RakPeer::GetMyBoundAddress(const int socketIndex)
 {
-	DataStructures::List<RakNetSocket2* > sockets;
+	DataStructures::List<RakPeerSocket* > sockets;
 	GetSockets( sockets );
 	if (sockets.Size()>0)
-		return sockets[socketIndex]->GetBoundAddress();
+	{
+		RakPeerSocket *s = sockets[socketIndex];
+		if (IsRakSocket(s) || IsXboxSocket(s))
+			return s->inner->GetBoundAddress();
+		return SystemAddress();
+	}
 	else
 		return UNASSIGNED_SYSTEM_ADDRESS;
 }
@@ -2525,6 +2738,10 @@ void RakPeer::SetTimeoutTime( RakNet::TimeMS timeMS, const SystemAddress target 
 {
 	if (target==UNASSIGNED_SYSTEM_ADDRESS)
 	{
+#if defined(ANDROID)
+		void *logger = reinterpret_cast<char *>(cLoggerSingleton) + 8;
+		KleiLoggerLog(logger, 0, 1, "[RakPeer] Setting global timeout %d to peer %s", (int)timeMS, myGuid.ToString());
+#endif
 		defaultTimeoutTime=timeMS;
 
 		unsigned i;
@@ -2542,7 +2759,24 @@ void RakPeer::SetTimeoutTime( RakNet::TimeMS timeMS, const SystemAddress target 
 		RemoteSystemStruct * remoteSystem = GetRemoteSystemFromSystemAddress( target, false, true );
 
 		if ( remoteSystem != 0 )
+		{
+#if defined(ANDROID)
+			void *logger = reinterpret_cast<char *>(cLoggerSingleton) + 8;
+			const char *guidString = myGuid.ToString();
+			const char *addrString = target.ToString(true, 124);
+			KleiLoggerLog(logger, 0, 1, "[RakPeer] Setting targeted timeout %d to peer %s for address %s", (int)timeMS, guidString, addrString);
+#endif
 			remoteSystem->reliabilityLayer.SetTimeoutTime(timeMS);
+		}
+		else
+		{
+#if defined(ANDROID)
+			void *logger = reinterpret_cast<char *>(cLoggerSingleton) + 8;
+			const char *guidString = myGuid.ToString();
+			const char *addrString = target.ToString(true, 124);
+			KleiLoggerLog(logger, 0, 1, "[RakPeer] Could not set targeted timeout %d to peer %s for address %s", (int)timeMS, guidString, addrString);
+#endif
+		}
 	}
 }
 
@@ -2559,7 +2793,7 @@ RakNet::TimeMS RakPeer::GetTimeoutTime( const SystemAddress target )
 		RemoteSystemStruct * remoteSystem = GetRemoteSystemFromSystemAddress( target, false, true );
 
 		if ( remoteSystem != 0 )
-			remoteSystem->reliabilityLayer.GetTimeoutTime();
+			return remoteSystem->reliabilityLayer.GetTimeoutTime();
 	}
 	return defaultTimeoutTime;
 }
@@ -2740,8 +2974,9 @@ void RakPeer::SendTTL( const char* host, unsigned short remotePort, int ttl, uns
 		RNS2_SendParameters bsp;
 		bsp.data = (char*) fakeData;
 		bsp.length = 2;
-		bsp.systemAddress.FromStringExplicitPort(host,remotePort, socketList[realIndex]->GetBoundAddress().GetIPVersion());
-		bsp.systemAddress.FixForIPVersion(socketList[realIndex]->GetBoundAddress());
+		bsp.systemAddress.FromStringExplicitPort(host,remotePort, GetRakSocket(socketList[realIndex])->GetBoundAddress().GetIPVersion());
+		if (socketList[realIndex]->IsBerkleySocket())
+			bsp.systemAddress.FixForIPVersion(GetRakSocket(socketList[realIndex])->GetBoundAddress());
 		bsp.ttl=ttl;
 		unsigned i;
 		for (i=0; i < pluginListNTS.Size(); i++)
@@ -2860,7 +3095,7 @@ Packet* RakPeer::AllocatePacket(unsigned dataSize)
 	return AllocPacket(dataSize, _FILE_AND_LINE_);
 }
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-RakNetSocket2* RakPeer::GetSocket( const SystemAddress target )
+RakPeerSocket* RakPeer::GetSocket( const SystemAddress target )
 {
 	// Send a query to the thread to get the socket, and return when we got it
 	BufferedCommandStruct *bcs;
@@ -2873,13 +3108,13 @@ RakNetSocket2* RakPeer::GetSocket( const SystemAddress target )
 	// Block up to one second to get the socket, although it should actually take virtually no time
 	SocketQueryOutput *sqo;
 	RakNet::TimeMS stopWaiting = RakNet::GetTimeMS()+1000;
-	DataStructures::List<RakNetSocket2* > output;
+	DataStructures::List<RakPeerSocket* > output;
 	while (RakNet::GetTimeMS() < stopWaiting)
 	{
 		if (isMainLoopThreadActive==false)
 			return 0;
 
-		RakSleep(0);
+		RakSleep(1);
 
 		sqo = socketQueryOutput.Pop();
 		if (sqo)
@@ -2895,7 +3130,13 @@ RakNetSocket2* RakPeer::GetSocket( const SystemAddress target )
 	return 0;
 }
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-void RakPeer::GetSockets( DataStructures::List<RakNetSocket2* > &sockets )
+RakPeerSocket* RakPeer::GetSocket( const unsigned int index )
+{
+	if (index < socketList.Size())
+		return socketList[index];
+	return 0;
+}
+void RakPeer::GetSockets( DataStructures::List<RakPeerSocket* > &sockets )
 {
 	sockets.Clear(false, _FILE_AND_LINE_);
 
@@ -2916,7 +3157,7 @@ void RakPeer::GetSockets( DataStructures::List<RakNetSocket2* > &sockets )
 		if (isMainLoopThreadActive==false)
 			return;
 
-		RakSleep(0);
+		RakSleep(1);
 
 		sqo = socketQueryOutput.Pop();
 		if (sqo)
@@ -2929,7 +3170,7 @@ void RakPeer::GetSockets( DataStructures::List<RakNetSocket2* > &sockets )
 	}
 	return;
 }
-void RakPeer::ReleaseSockets( DataStructures::List<RakNetSocket2* > &sockets )
+void RakPeer::ReleaseSockets( DataStructures::List<RakPeerSocket* > &sockets )
 {
 	sockets.Clear(false,_FILE_AND_LINE_);
 }
@@ -3037,12 +3278,16 @@ bool RakPeer::SendOutOfBand(const char *host, unsigned short remotePort, const c
 	RNS2_SendParameters bsp;
 	bsp.data = (char*) bitStream.GetData();
 	bsp.length = bitStream.GetNumberOfBytesUsed();
-	bsp.systemAddress.FromStringExplicitPort(host,remotePort, socketList[realIndex]->GetBoundAddress().GetIPVersion());
-	bsp.systemAddress.FixForIPVersion(socketList[realIndex]->GetBoundAddress());
-	unsigned i;
-	for (i=0; i < pluginListNTS.Size(); i++)
-		pluginListNTS[i]->OnDirectSocketSend((const char*)bsp.data, BYTES_TO_BITS(bsp.length), bsp.systemAddress);
-	socketList[realIndex]->Send(&bsp, _FILE_AND_LINE_);
+	if (IsRakSocket(socketList[0]) || IsXboxSocket(socketList[0]))
+	{
+		RakNetSocket2 *inner = GetRakSocket(socketList[realIndex]);
+		bsp.systemAddress.FromStringExplicitPort(host,remotePort, inner->GetBoundAddress().GetIPVersion());
+		bsp.systemAddress.FixForIPVersion(socketList[realIndex]->inner->GetBoundAddress());
+		unsigned i;
+		for (i=0; i < pluginListNTS.Size(); i++)
+			pluginListNTS[i]->OnDirectSocketSend((const char*)bsp.data, BYTES_TO_BITS(bsp.length), bsp.systemAddress);
+		inner->Send(&bsp, _FILE_AND_LINE_);
+	}
 
 	return true;
 }
@@ -3263,68 +3508,34 @@ bool RakPeer::GenerateConnectionRequestChallenge(RequestedConnectionStruct *rcs,
 }
 #endif
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-ConnectionAttemptResult RakPeer::SendConnectionRequest( const char* host, unsigned short remotePort, const char *passwordData, int passwordDataLength, PublicKey *publicKey, unsigned connectionSocketIndex, unsigned int extraData, unsigned sendConnectionAttemptCount, unsigned timeBetweenSendConnectionAttemptsMS, RakNet::TimeMS timeoutTime )
+ConnectionAttemptResult RakPeer::SendConnectionRequest( const char* host, unsigned short remotePort, unsigned short vPort, const char *passwordData, int passwordDataLength, PublicKey *publicKey, unsigned connectionSocketIndex, unsigned int extraData, unsigned sendConnectionAttemptCount, unsigned timeBetweenSendConnectionAttemptsMS, RakNet::TimeMS timeoutTime )
 {
-	RakAssert(passwordDataLength <= 256);
-	RakAssert(remotePort!=0);
+	return _InternalSendConnectionRequest( host, remotePort, vPort, passwordData, passwordDataLength, publicKey, connectionSocketIndex, extraData, sendConnectionAttemptCount, timeBetweenSendConnectionAttemptsMS, timeoutTime, 0 );
+}
+ConnectionAttemptResult RakPeer::SendConnectionRequest( const char* host, unsigned short remotePort, unsigned short vPort, const char *passwordData, int passwordDataLength, PublicKey *publicKey, unsigned connectionSocketIndex, unsigned int extraData, unsigned sendConnectionAttemptCount, unsigned timeBetweenSendConnectionAttemptsMS, RakNet::TimeMS timeoutTime, RakPeerSocket* socket )
+{
+	return _InternalSendConnectionRequest( host, remotePort, vPort, passwordData, passwordDataLength, publicKey, connectionSocketIndex, extraData, sendConnectionAttemptCount, timeBetweenSendConnectionAttemptsMS, timeoutTime, socket );
+}
+ConnectionAttemptResult RakPeer::_InternalSendConnectionRequest( const char* host, unsigned short remotePort, unsigned short vPort, const char *passwordData, int passwordDataLength, PublicKey *publicKey, unsigned connectionSocketIndex, unsigned int extraData, unsigned sendConnectionAttemptCount, unsigned timeBetweenSendConnectionAttemptsMS, RakNet::TimeMS timeoutTime, RakPeerSocket* socket )
+{
 	SystemAddress systemAddress;
-	if (!systemAddress.FromStringExplicitPort(host,remotePort,socketList[connectionSocketIndex]->GetBoundAddress().GetIPVersion()))
-		return CANNOT_RESOLVE_DOMAIN_NAME;
-
-	// Already connected?
-	if (GetRemoteSystemFromSystemAddress(systemAddress, false, true))
-		return ALREADY_CONNECTED_TO_ENDPOINT;
-
-	//RequestedConnectionStruct *rcs = (RequestedConnectionStruct *) rakMalloc_Ex(sizeof(RequestedConnectionStruct), _FILE_AND_LINE_);
-	RequestedConnectionStruct *rcs = RakNet::OP_NEW<RequestedConnectionStruct>(_FILE_AND_LINE_);
-
-	rcs->systemAddress=systemAddress;
-	rcs->nextRequestTime=RakNet::GetTimeMS();
-	rcs->requestsMade=0;
-	rcs->data=0;
-	rcs->socket=0;
-	rcs->extraData=extraData;
-	rcs->socketIndex=connectionSocketIndex;
-	rcs->actionToTake=RequestedConnectionStruct::CONNECT;
-	rcs->sendConnectionAttemptCount=sendConnectionAttemptCount;
-	rcs->timeBetweenSendConnectionAttemptsMS=timeBetweenSendConnectionAttemptsMS;
-	memcpy(rcs->outgoingPassword, passwordData, passwordDataLength);
-	rcs->outgoingPasswordLength=(unsigned char) passwordDataLength;
-	rcs->timeoutTime=timeoutTime;
-
-#if LIBCAT_SECURITY==1
-	CAT_AUDIT_PRINTF("AUDIT: In SendConnectionRequest()\n");
-	if (!GenerateConnectionRequestChallenge(rcs,publicKey))
-		return SECURITY_INITIALIZATION_FAILED;
+	if (socket == 0 || IsSteamSocket(socket) || IsEOSSocket(socket))
+	{
+		if (!systemAddress.FromStringExplicitPort(host, remotePort, 0))
+			return CANNOT_RESOLVE_DOMAIN_NAME;
+	}
+	else if (IsRakSocket(socket) || IsXboxSocket(socket))
+	{
+		RakNetSocket2 *inner = socket->inner;
+		if (!systemAddress.FromStringExplicitPort(host, remotePort, inner->GetBoundAddress().GetIPVersion()))
+			return CANNOT_RESOLVE_DOMAIN_NAME;
+	}
+#if RAKNET_KLEI_SYSTEMADDRESS_VPORT
+	systemAddress.SetVPortHostOrder(vPort);
 #else
-	(void) publicKey;
+	(void) vPort;
 #endif
 
-	// Return false if already pending, else push on queue
-	unsigned int i=0;
-	requestedConnectionQueueMutex.Lock();
-	for (; i < requestedConnectionQueue.Size(); i++)
-	{
-		if (requestedConnectionQueue[i]->systemAddress==systemAddress)
-		{
-			requestedConnectionQueueMutex.Unlock();
-			// Not necessary
-			//RakNet::OP_DELETE(rcs->client_handshake,_FILE_AND_LINE_);
-			RakNet::OP_DELETE(rcs,_FILE_AND_LINE_);
-			return CONNECTION_ATTEMPT_ALREADY_IN_PROGRESS;
-		}
-	}
-	requestedConnectionQueue.Push(rcs, _FILE_AND_LINE_ );
-	requestedConnectionQueueMutex.Unlock();
-
-	return CONNECTION_ATTEMPT_STARTED;
-}
-ConnectionAttemptResult RakPeer::SendConnectionRequest( const char* host, unsigned short remotePort, const char *passwordData, int passwordDataLength, PublicKey *publicKey, unsigned connectionSocketIndex, unsigned int extraData, unsigned sendConnectionAttemptCount, unsigned timeBetweenSendConnectionAttemptsMS, RakNet::TimeMS timeoutTime, RakNetSocket2* socket )
-{
-	RakAssert(passwordDataLength <= 256);
-	SystemAddress systemAddress;
-	systemAddress.FromStringExplicitPort(host,remotePort);
-
 	// Already connected?
 	if (GetRemoteSystemFromSystemAddress(systemAddress, false, true))
 		return ALREADY_CONNECTED_TO_ENDPOINT;
@@ -3336,7 +3547,6 @@ ConnectionAttemptResult RakPeer::SendConnectionRequest( const char* host, unsign
 	rcs->nextRequestTime=RakNet::GetTimeMS();
 	rcs->requestsMade=0;
 	rcs->data=0;
-	rcs->socket=0;
 	rcs->extraData=extraData;
 	rcs->socketIndex=connectionSocketIndex;
 	rcs->actionToTake=RequestedConnectionStruct::CONNECT;
@@ -3554,20 +3764,21 @@ void RakPeer::OnConnectionRequest( RakPeer::RemoteSystemStruct *remoteSystem, Ra
 }
 
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-void RakPeer::NotifyAndFlagForShutdown( const SystemAddress systemAddress, bool performImmediate, unsigned char orderingChannel, PacketPriority disconnectionNotificationPriority )
+void RakPeer::NotifyAndFlagForShutdown( const SystemAddress systemAddress, bool performImmediate, unsigned char orderingChannel, PacketPriority disconnectionNotificationPriority, unsigned char notificationReason )
 {
 	RakNet::BitStream temp( sizeof(unsigned char) );
-	temp.Write( (MessageID)ID_DISCONNECTION_NOTIFICATION );
+	temp.Write( (MessageID)notificationReason );
 	if (performImmediate)
 	{
 		SendImmediate((char*)temp.GetData(), temp.GetNumberOfBitsUsed(), disconnectionNotificationPriority, RELIABLE_ORDERED, orderingChannel, systemAddress, false, false, RakNet::GetTimeUS(), 0);
-		RemoteSystemStruct *rss=GetRemoteSystemFromSystemAddress(systemAddress, true, true);
-		rss->connectMode=RemoteSystemStruct::DISCONNECT_ASAP;
 	}
 	else
 	{
 		SendBuffered((const char*)temp.GetData(), temp.GetNumberOfBitsUsed(), disconnectionNotificationPriority, RELIABLE_ORDERED, orderingChannel, systemAddress, false, RemoteSystemStruct::DISCONNECT_ASAP, 0);
 	}
+	RemoteSystemStruct *rss=GetRemoteSystemFromSystemAddress(systemAddress, true, true);
+	if (rss)
+		rss->connectMode=RemoteSystemStruct::DISCONNECT_ASAP;
 }
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 unsigned int RakPeer::GetNumberOfRemoteInitiatedConnections( void ) const
@@ -3592,7 +3803,7 @@ unsigned int RakPeer::GetNumberOfRemoteInitiatedConnections( void ) const
 }
 
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-RakPeer::RemoteSystemStruct * RakPeer::AssignSystemAddressToRemoteSystemList( const SystemAddress systemAddress, RemoteSystemStruct::ConnectMode connectionMode, RakNetSocket2* incomingRakNetSocket, bool *thisIPConnectedRecently, SystemAddress bindingAddress, int incomingMTU, RakNetGUID guid, bool useSecurity )
+RakPeer::RemoteSystemStruct * RakPeer::AssignSystemAddressToRemoteSystemList( const SystemAddress systemAddress, RemoteSystemStruct::ConnectMode connectionMode, RakPeerSocket* incomingRakNetSocket, bool *thisIPConnectedRecently, SystemAddress bindingAddress, int incomingMTU, RakNetGUID guid, bool useSecurity )
 {
 	RemoteSystemStruct * remoteSystem;
 	unsigned i,j,assignedIndex;
@@ -3624,7 +3835,8 @@ RakPeer::RemoteSystemStruct * RakPeer::AssignSystemAddressToRemoteSystemList( co
 	}
 
 	// Don't use a different port than what we received on
-	bindingAddress.CopyPort(incomingRakNetSocket->GetBoundAddress());
+	if (IsRakSocket(incomingRakNetSocket) || IsXboxSocket(incomingRakNetSocket))
+		bindingAddress.CopyPort(incomingRakNetSocket->inner->GetBoundAddress());
 
 	*thisIPConnectedRecently=false;
 	for ( assignedIndex = 0; assignedIndex < maximumNumberOfPeers; assignedIndex++ )
@@ -3647,94 +3859,31 @@ RakPeer::RemoteSystemStruct * RakPeer::AssignSystemAddressToRemoteSystemList( co
 			remoteSystem->reliabilityLayer.SetUnreliableTimeout(unreliableTimeout);
 			remoteSystem->reliabilityLayer.SetTimeoutTime(defaultTimeoutTime);
 			AddToActiveSystemList(assignedIndex);
-			if (incomingRakNetSocket->GetBoundAddress()==bindingAddress)
+			if ((IsRakSocket(incomingRakNetSocket) || IsXboxSocket(incomingRakNetSocket)) &&
+				incomingRakNetSocket->inner->GetBoundAddress()==bindingAddress)
 			{
 				remoteSystem->rakNetSocket=incomingRakNetSocket;
 			}
 			else
 			{
-				char str[256];
-				bindingAddress.ToString(true,str);
-				// See if this is an internal IP address.
-				// If so, force binding on it so we reply on the same IP address as they sent to.
-				unsigned int ipListIndex, foundIndex=(unsigned int)-1;
-
-				for (ipListIndex=0; ipListIndex < MAXIMUM_NUMBER_OF_INTERNAL_IDS; ipListIndex++)
+				if (!IsEOSSocket(incomingRakNetSocket))
 				{
-					if (ipList[ipListIndex]==UNASSIGNED_SYSTEM_ADDRESS)
-						break;
-
-					if (bindingAddress.EqualsExcludingPort(ipList[ipListIndex]))
+					char str[256];
+					bindingAddress.ToString(true,str);
+					unsigned int ipListIndex, foundIndex=(unsigned int)-1;
+					for (ipListIndex=0; ipListIndex < MAXIMUM_NUMBER_OF_INTERNAL_IDS; ipListIndex++)
 					{
-						foundIndex=ipListIndex;
-						break;
-					}
-				}
-
-				// 06/26/09 Unconfirmed report that Vista firewall blocks the reply if we force a binding
-				// For now use the incoming socket only
-				// Originally this code was to force a machine with multiple IP addresses to reply back on the IP
-				// that the datagram came in on
-				if (1 || foundIndex==(unsigned int)-1)
-				{
-					// Must not be an internal LAN address. Just use whatever socket it came in on
-					remoteSystem->rakNetSocket=incomingRakNetSocket;
-				}
-				else
-				{
-					/*
-					// Force binding
-					unsigned int socketListIndex;
-					for (socketListIndex=0; socketListIndex < socketList.Size(); socketListIndex++)
-					{
-						if (socketList[socketListIndex]->GetBoundAddress()==bindingAddress)
+						if (ipList[ipListIndex]==UNASSIGNED_SYSTEM_ADDRESS)
+							break;
+						if (bindingAddress.EqualsExcludingPort(ipList[ipListIndex]))
 						{
-							// Force binding with existing socket
-							remoteSystem->rakNetSocket=socketList[socketListIndex];
+							foundIndex=ipListIndex;
 							break;
 						}
 					}
-
-					if (socketListIndex==socketList.Size())
-					{
-						char ipListFoundIndexStr[128];
-						ipList[foundIndex].ToString(false,str);
-
-						// Force binding with new socket
-						RakNetSocket* rns(RakNet::OP_NEW<RakNetSocket>(_FILE_AND_LINE_));
-						if (incomingRakNetSocket->GetRemotePortRakNetWasStartedOn()==0)
-							rns = SocketLayer::CreateBoundSocket( this, bindingAddress.GetPort(), incomingRakNetSocket->GetBlockingSocket(), ipListFoundIndexStr, 0, incomingRakNetSocket->GetExtraSocketOptions(), incomingRakNetSocket->GetSocketFamily(), incomingRakNetSocket->GetChromeInstance() );
-						else
-							rns = SocketLayer::CreateBoundSocket_PS3Lobby( bindingAddress.GetPort(), incomingRakNetSocket->GetBlockingSocket(), ipListFoundIndexStr, incomingRakNetSocket->GetSocketFamily() );
-
-
-						if (rns==0)
-						{
-							// Can't bind. Just use whatever socket it came in on
-							remoteSystem->rakNetSocket=incomingRakNetSocket;
-						}
-						else
-						{
-							rns->GetBoundAddress()=bindingAddress;
-							rns->SetUserConnectionSocketIndex((unsigned int)-1);
-							socketList.Push(rns, _FILE_AND_LINE_ );
-							remoteSystem->rakNetSocket=rns;
-
-
-#ifdef _WIN32
-							int highPriority=THREAD_PRIORITY_ABOVE_NORMAL;
-#else
-							int highPriority=-10;
-#endif
-
-							highPriority=0;
-
-
-						}
-					}
-
-					*/
+					(void) foundIndex;
 				}
+				remoteSystem->rakNetSocket=incomingRakNetSocket;
 			}
 
 			for ( j = 0; j < (unsigned) PING_TIMES_ARRAY_SIZE; j++ )
@@ -4114,7 +4263,7 @@ void RakPeer::PingInternal( const SystemAddress target, bool performImmediate, P
 		Send( &bitStream, IMMEDIATE_PRIORITY, reliability, 0, target, false );
 }
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-void RakPeer::CloseConnectionInternal( const AddressOrGUID& systemIdentifier, bool sendDisconnectionNotification, bool performImmediate, unsigned char orderingChannel, PacketPriority disconnectionNotificationPriority )
+void RakPeer::CloseConnectionInternal( const AddressOrGUID& systemIdentifier, bool sendDisconnectionNotification, bool performImmediate, unsigned char orderingChannel, PacketPriority disconnectionNotificationPriority, const unsigned char &notificationReason )
 {
 #ifdef _DEBUG
 	RakAssert(orderingChannel < 32);
@@ -4136,12 +4285,13 @@ void RakPeer::CloseConnectionInternal( const AddressOrGUID& systemIdentifier, bo
 		target=GetSystemAddressFromGuid(systemIdentifier.rakNetGuid);
 	}
 
-	if (target!=UNASSIGNED_SYSTEM_ADDRESS && performImmediate)
-		target.FixForIPVersion(socketList[0]->GetBoundAddress());
+	if ((IsRakSocket(socketList[0]) || IsXboxSocket(socketList[0])) &&
+		target != UNASSIGNED_SYSTEM_ADDRESS && performImmediate)
+		target.FixForIPVersion(socketList[0]->inner->GetBoundAddress());
 
 	if (sendDisconnectionNotification)
 	{
-		NotifyAndFlagForShutdown(target, performImmediate, orderingChannel, disconnectionNotificationPriority);
+		NotifyAndFlagForShutdown(target, performImmediate, orderingChannel, disconnectionNotificationPriority, notificationReason);
 	}
 	else
 	{
@@ -4181,6 +4331,7 @@ void RakPeer::CloseConnectionInternal( const AddressOrGUID& systemIdentifier, bo
 			bcs->data=0;
 			bcs->orderingChannel=orderingChannel;
 			bcs->priority=disconnectionNotificationPriority;
+			bcs->notificationReason=notificationReason;
 			bufferedCommands.Push(bcs);
 		}
 	}
@@ -4515,6 +4666,11 @@ uint64_t RakPeerInterface::Get64BitUniqueRandomNumber(void)
 	}
 	return g;
 
+#elif defined(ANDROID)
+	uint32_t random = ((uint32_t) rand() << 16) ^ (uint32_t) rand();
+	struct timeval tv;
+	gettimeofday(&tv, NULL);
+	return (tv.tv_usec + tv.tv_sec * 1000000) ^ ((uint64_t) random << 32);
 #else
 	struct timeval tv;
 	gettimeofday(&tv, NULL);
@@ -4537,9 +4693,9 @@ void RakPeer::GenerateGUID(void)
 // }
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 namespace RakNet {
-bool ProcessOfflineNetworkPacket( SystemAddress systemAddress, const char *data, const int length, RakPeer *rakPeer, RakNetSocket2* rakNetSocket, bool *isOfflineMessage, RakNet::TimeUS timeRead )
+bool ProcessOfflineNetworkPacket( SystemAddress systemAddress, const char *data, const int length, RakPeer *rakPeer, RakPeerSocket* rakNetSocket, bool *isOfflineMessage, RakNet::TimeUS timeRead, unsigned int extra )
 {
-	(void) timeRead;
+	(void) extra;
 	RakPeer::RemoteSystemStruct *remoteSystem;
 	RakNet::Packet *packet;
 	unsigned i;
@@ -4557,6 +4713,8 @@ bool ProcessOfflineNetworkPacket( SystemAddress systemAddress, const char *data,
 		bs.WriteAlignedBytes((const unsigned char*) OFFLINE_MESSAGE_DATA_ID, sizeof(OFFLINE_MESSAGE_DATA_ID));
 		bs.Write(rakPeer->GetGuidFromSystemAddress(UNASSIGNED_SYSTEM_ADDRESS));
 
+		for (i=0; i < rakPeer->pluginListNTS.Size(); i++)
+			rakPeer->pluginListNTS[i]->OnDirectSocketSend((char*) bs.GetData(), bs.GetNumberOfBitsUsed(), systemAddress);
 
 		RNS2_SendParameters bsp;
 		bsp.data = (char*) bs.GetData();
@@ -4633,7 +4791,7 @@ bool ProcessOfflineNetworkPacket( SystemAddress systemAddress, const char *data,
 
 		// These are all messages from unconnected systems.  Messages here can be any size, but are never processed from connected systems.
 		if ( ( (unsigned char) data[ 0 ] == ID_UNCONNECTED_PING_OPEN_CONNECTIONS
-			|| (unsigned char)(data)[0] == ID_UNCONNECTED_PING)	&& length >= sizeof(unsigned char)+sizeof(RakNet::Time)+sizeof(OFFLINE_MESSAGE_DATA_ID) )
+			|| (unsigned char)(data)[0] == ID_UNCONNECTED_PING)	&& length >= (int) (sizeof(unsigned char)+sizeof(RakNet::Time)+sizeof(OFFLINE_MESSAGE_DATA_ID)) )
 		{
 			if ( (unsigned char)(data)[0] == ID_UNCONNECTED_PING ||
 				rakPeer->AllowIncomingConnections() ) // Open connections with players
@@ -4645,6 +4803,12 @@ bool ProcessOfflineNetworkPacket( SystemAddress systemAddress, const char *data,
 				inBitStream.IgnoreBytes(sizeof(OFFLINE_MESSAGE_DATA_ID));
 				RakNetGUID remoteGuid=UNASSIGNED_RAKNET_GUID;
 				inBitStream.Read(remoteGuid);
+#if defined(__ANDROID__)
+				RakString pingString;
+				pingString.Deserialize(&inBitStream);
+				bool pingFlag=false;
+				inBitStream.Read(pingFlag);
+#endif
 
 				RakNet::BitStream outBitStream;
 				outBitStream.Write((MessageID)ID_UNCONNECTED_PONG); // Should be named ID_UNCONNECTED_PONG eventually
@@ -4652,10 +4816,17 @@ bool ProcessOfflineNetworkPacket( SystemAddress systemAddress, const char *data,
 				outBitStream.Write(rakPeer->myGuid);
 				outBitStream.WriteAlignedBytes((const unsigned char*) OFFLINE_MESSAGE_DATA_ID, sizeof(OFFLINE_MESSAGE_DATA_ID));
 
-				rakPeer->rakPeerMutexes[ RakPeer::offlinePingResponse_Mutex ].Lock();
-				// They are connected, so append offline ping data
-				outBitStream.Write( (char*)rakPeer->offlinePingResponse.GetData(), rakPeer->offlinePingResponse.GetNumberOfBytesUsed() );
-				rakPeer->rakPeerMutexes[ RakPeer::offlinePingResponse_Mutex ].Unlock();
+#if defined(__ANDROID__)
+				if (pingFlag)
+				{
+#endif
+					rakPeer->rakPeerMutexes[ RakPeer::offlinePingResponse_Mutex ].Lock();
+					// They are connected, so append offline ping data
+					outBitStream.Write( (char*)rakPeer->offlinePingResponse.GetData(), rakPeer->offlinePingResponse.GetNumberOfBytesUsed() );
+					rakPeer->rakPeerMutexes[ RakPeer::offlinePingResponse_Mutex ].Unlock();
+#if defined(__ANDROID__)
+				}
+#endif
 
 				unsigned i;
 				for (i=0; i < rakPeer->pluginListNTS.Size(); i++)
@@ -4862,7 +5033,6 @@ bool ProcessOfflineNetworkPacket( SystemAddress systemAddress, const char *data,
 					bsp.length = bsOut.GetNumberOfBytesUsed();
 					bsp.systemAddress = systemAddress;
 					rakNetSocket->Send(&bsp, _FILE_AND_LINE_);
-
 					return true;
 				}
 			}
@@ -4870,6 +5040,18 @@ bool ProcessOfflineNetworkPacket( SystemAddress systemAddress, const char *data,
 		}
 		else if ((unsigned char)(data)[0] == (MessageID)ID_OPEN_CONNECTION_REPLY_2)
 		{
+#if defined(__ANDROID__)
+			if (rakNetSocket->socketType == SOCKET_TYPE_XBOX && rakNetSocket->inner->IsEncryptedSocket())
+			{
+				bool initOk = rakNetSocket->InitEncryptionHandle(systemAddress, rakPeer->pendingKeyRequestKey.c_str());
+				if (!initOk)
+				{
+					void *logger = reinterpret_cast<char *>(cLoggerSingleton) + 8;
+					const char *keyString = rakPeer->pendingKeyRequestKey.c_str();
+					KleiLoggerLog(logger, 0, 1, "[RakPeer] Failed to init encryption handle for key %s; connection will fail.", keyString);
+				}
+			}
+#endif
 			for (i=0; i < rakPeer->pluginListNTS.Size(); i++)
 				rakPeer->pluginListNTS[i]->OnDirectSocketReceive(data, length*8, systemAddress);
 
@@ -4943,13 +5125,17 @@ bool ProcessOfflineNetworkPacket( SystemAddress systemAddress, const char *data,
 					remoteSystem=rakPeer->GetRemoteSystemFromSystemAddress( systemAddress, true, true );
 					if (remoteSystem==0)
 					{
-						if (rcs->socket == 0)
+						if (!(IsRakSocket(rakNetSocket) || IsXboxSocket(rakNetSocket)))
 						{
 							remoteSystem=rakPeer->AssignSystemAddressToRemoteSystemList(systemAddress, RakPeer::RemoteSystemStruct::UNVERIFIED_SENDER, rakNetSocket, &thisIPConnectedRecently, bindingAddress, mtu, guid, doSecurity);
 						}
-						else
+						else if (rcs->socket != 0)
 						{
 							remoteSystem=rakPeer->AssignSystemAddressToRemoteSystemList(systemAddress, RakPeer::RemoteSystemStruct::UNVERIFIED_SENDER, rcs->socket, &thisIPConnectedRecently, bindingAddress, mtu, guid, doSecurity);
+						}
+						else
+						{
+							remoteSystem=rakPeer->AssignSystemAddressToRemoteSystemList(systemAddress, RakPeer::RemoteSystemStruct::UNVERIFIED_SENDER, rakNetSocket, &thisIPConnectedRecently, bindingAddress, mtu, guid, doSecurity);
 						}
 					}
 
@@ -5125,75 +5311,53 @@ bool ProcessOfflineNetworkPacket( SystemAddress systemAddress, const char *data,
 			}
 		}
 		else if ((unsigned char)(data)[0] == ID_OPEN_CONNECTION_REQUEST_1 && length > (int) (1+sizeof(OFFLINE_MESSAGE_DATA_ID)))
-		{/*
-			static int x = 0;
-			++x;
-
-			SystemAddress *addr = (SystemAddress*)&systemAddress;
-			addr->binaryAddress += x;*/
-
+		{
 			unsigned int i;
-			//RAKNET_DEBUG_PRINTF("%i:IOCR, ", __LINE__);
-			char remoteProtocol=data[1+sizeof(OFFLINE_MESSAGE_DATA_ID)];
-			if (remoteProtocol!=RAKNET_PROTOCOL_VERSION)
+			RakNet::BitStream bsIn((unsigned char*) data, length, false);
+			bsIn.IgnoreBytes(sizeof(MessageID));
+			bsIn.IgnoreBytes(sizeof(OFFLINE_MESSAGE_DATA_ID));
+			unsigned char remoteProtocol = 0;
+			bsIn.ReadBits(&remoteProtocol, 8, true);
+#if defined(__ANDROID__)
+			RakString pendingKeyRegion;
+			pendingKeyRegion.Deserialize(&bsIn);
+			if (rakNetSocket->socketType == SOCKET_TYPE_XBOX && rakNetSocket->inner->IsEncryptedSocket())
+				rakPeer->SetPendingKeyRequestRegion(systemAddress, std::string(pendingKeyRegion.C_String()));
+#endif
+			if (remoteProtocol != RAKNET_PROTOCOL_VERSION)
 			{
 				RakNet::BitStream bs;
 				bs.Write((MessageID)ID_INCOMPATIBLE_PROTOCOL_VERSION);
 				bs.Write((unsigned char)RAKNET_PROTOCOL_VERSION);
 				bs.WriteAlignedBytes((const unsigned char*) OFFLINE_MESSAGE_DATA_ID, sizeof(OFFLINE_MESSAGE_DATA_ID));
 				bs.Write(rakPeer->GetGuidFromSystemAddress(UNASSIGNED_SYSTEM_ADDRESS));
-
 				for (i=0; i < rakPeer->pluginListNTS.Size(); i++)
 					rakPeer->pluginListNTS[i]->OnDirectSocketSend((char*)bs.GetData(), bs.GetNumberOfBitsUsed(), systemAddress);
-
-				// SocketLayer::SendTo( rakNetSocket, (char*)bs.GetData(), bs.GetNumberOfBytesUsed(), systemAddress, _FILE_AND_LINE_ );
-
 				RNS2_SendParameters bsp;
 				bsp.data = (char*) bs.GetData();
 				bsp.length = bs.GetNumberOfBytesUsed();
 				bsp.systemAddress = systemAddress;
-
 				rakNetSocket->Send(&bsp, _FILE_AND_LINE_);
 				return true;
 			}
-
 			for (i=0; i < rakPeer->pluginListNTS.Size(); i++)
 				rakPeer->pluginListNTS[i]->OnDirectSocketReceive(data, length*8, systemAddress);
-
-			RakNet::BitStream bsOut;
-			bsOut.Write((MessageID)ID_OPEN_CONNECTION_REPLY_1);
-			bsOut.WriteAlignedBytes((const unsigned char*) OFFLINE_MESSAGE_DATA_ID, sizeof(OFFLINE_MESSAGE_DATA_ID));
-			bsOut.Write(rakPeer->GetGuidFromSystemAddress(UNASSIGNED_SYSTEM_ADDRESS));
-#if LIBCAT_SECURITY==1
-			if (rakPeer->_using_security)
+#if defined(__ANDROID__)
+			if (rakNetSocket->socketType == SOCKET_TYPE_XBOX && rakNetSocket->inner->IsEncryptedSocket())
 			{
-				bsOut.Write((unsigned char) 1); // HasCookie Yes
-				// Write cookie
-				uint32_t cookie = rakPeer->_cookie_jar->Generate(&systemAddress.address,sizeof(systemAddress.address));
-				CAT_AUDIT_PRINTF("AUDIT: Writing cookie %i to %i:%i\n", cookie, systemAddress);
-				bsOut.Write(cookie);
-				// Write my public key
-				bsOut.WriteAlignedBytes((const unsigned char *) rakPeer->my_public_key,sizeof(rakPeer->my_public_key));
+				for (unsigned int pendingIndex = 0; pendingIndex < rakPeer->pendingKeyRequests.Size(); pendingIndex++)
+				{
+					if (rakPeer->pendingKeyRequests[pendingIndex].systemAddress == systemAddress)
+					{
+						rakPeer->pendingKeyRequests[pendingIndex].socket = rakNetSocket;
+						rakPeer->pendingKeyRequests[pendingIndex].portOrMtu = (uint32_t) length;
+					}
+				}
+				return true;
 			}
-			else
-#endif // LIBCAT_SECURITY
-				bsOut.Write((unsigned char) 0);  // HasCookie oN
-
-			// MTU. Lower MTU if it is exceeds our own limit
-			if (length+UDP_HEADER_SIZE > MAXIMUM_MTU_SIZE)
-				bsOut.WriteCasted<uint16_t>(MAXIMUM_MTU_SIZE);
-			else
-				bsOut.WriteCasted<uint16_t>(length+UDP_HEADER_SIZE);
-
-			for (i=0; i < rakPeer->pluginListNTS.Size(); i++)
-				rakPeer->pluginListNTS[i]->OnDirectSocketSend((const char*) bsOut.GetData(), bsOut.GetNumberOfBitsUsed(), systemAddress);
-			// SocketLayer::SendTo( rakNetSocket, (const char*) bsOut.GetData(), bsOut.GetNumberOfBytesUsed(), systemAddress, _FILE_AND_LINE_ );
-
-			RNS2_SendParameters bsp;
-			bsp.data = (char*) bsOut.GetData();
-			bsp.length = bsOut.GetNumberOfBytesUsed();
-			bsp.systemAddress = systemAddress;
-			rakNetSocket->Send(&bsp, _FILE_AND_LINE_);
+#endif
+			rakPeer->SendOpenConnectionReply1(length, systemAddress, rakNetSocket);
+			return true;
 		}
 		else if ((unsigned char)(data)[0] == ID_OPEN_CONNECTION_REQUEST_2)
 		{
@@ -5326,8 +5490,11 @@ bool ProcessOfflineNetworkPacket( SystemAddress systemAddress, const char *data,
 				bsp.length = bsAnswer.GetNumberOfBytesUsed();
 				bsp.systemAddress = systemAddress;
 				rakNetSocket->Send(&bsp, _FILE_AND_LINE_);
-
+#if defined(__ANDROID__)
+				return EnableEncryption(rakNetSocket, rakPeer, systemAddress);
+#else
 				return true;
+#endif
 			}
 			else if (outcome!=0)
 			{
@@ -5342,8 +5509,11 @@ bool ProcessOfflineNetworkPacket( SystemAddress systemAddress, const char *data,
 				bsp.length = bsOut.GetNumberOfBytesUsed();
 				bsp.systemAddress = systemAddress;
 				rakNetSocket->Send(&bsp, _FILE_AND_LINE_);
-
+#if defined(__ANDROID__)
+				return EnableEncryption(rakNetSocket, rakPeer, systemAddress);
+#else
 				return true;
+#endif
 			}
 
 			if (rakPeer->AllowIncomingConnections()==false)
@@ -5359,8 +5529,11 @@ bool ProcessOfflineNetworkPacket( SystemAddress systemAddress, const char *data,
 				bsp.length = bsOut.GetNumberOfBytesUsed();
 				bsp.systemAddress = systemAddress;
 				rakNetSocket->Send(&bsp, _FILE_AND_LINE_);
-
+#if defined(__ANDROID__)
+				return EnableEncryption(rakNetSocket, rakPeer, systemAddress);
+#else
 				return true;
+#endif
 			}
 
 			bool thisIPConnectedRecently=false;
@@ -5380,8 +5553,11 @@ bool ProcessOfflineNetworkPacket( SystemAddress systemAddress, const char *data,
 				bsp.length = bsOut.GetNumberOfBytesUsed();
 				bsp.systemAddress = systemAddress;
 				rakNetSocket->Send(&bsp, _FILE_AND_LINE_);
-
+#if defined(__ANDROID__)
+				return EnableEncryption(rakNetSocket, rakPeer, systemAddress);
+#else
 				return true;
+#endif
 			}
 
 #if LIBCAT_SECURITY==1
@@ -5415,6 +5591,11 @@ bool ProcessOfflineNetworkPacket( SystemAddress systemAddress, const char *data,
 			bsp.length = bsAnswer.GetNumberOfBytesUsed();
 			bsp.systemAddress = systemAddress;
 			rakNetSocket->Send(&bsp, _FILE_AND_LINE_);
+#if defined(__ANDROID__)
+			return EnableEncryption(rakNetSocket, rakPeer, systemAddress);
+#else
+			return true;
+#endif
 		}
 		return true;
 	}
@@ -5424,49 +5605,70 @@ bool ProcessOfflineNetworkPacket( SystemAddress systemAddress, const char *data,
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 void ProcessNetworkPacket( SystemAddress systemAddress, const char *data, const int length, RakPeer *rakPeer, RakNet::TimeUS timeRead, BitStream &updateBitStream )
 {
-	ProcessNetworkPacket(systemAddress,data,length,rakPeer,rakPeer->socketList[0],timeRead, updateBitStream);
+	ProcessNetworkPacket(systemAddress,data,length,rakPeer,rakPeer->socketList[0],timeRead, updateBitStream, 0);
 }
-void ProcessNetworkPacket( SystemAddress systemAddress, const char *data, const int length, RakPeer *rakPeer, RakNetSocket2* rakNetSocket, RakNet::TimeUS timeRead, BitStream &updateBitStream )
+bool ProcessOfflineNetworkPacket( SystemAddress systemAddress, const char *data, const int length, RakPeer *rakPeer, RakPeerSocket* rakNetSocket, bool *isOfflineMessage, RakNet::TimeUS timeRead )
 {
-#if LIBCAT_SECURITY==1
-#ifdef CAT_AUDIT
-	printf("AUDIT: RECV ");
-	for (int ii = 0; ii < length; ++ii)
+	return ProcessOfflineNetworkPacket(systemAddress, data, length, rakPeer, rakNetSocket, isOfflineMessage, timeRead, 0);
+}
+void ProcessNetworkPacket( SystemAddress systemAddress, const char *data, const int length, RakPeer *rakPeer, RakPeerSocket* rakNetSocket, RakNet::TimeUS timeRead, BitStream &updateBitStream, unsigned int extra )
+{
+	(void) extra;
+	bool isOfflineMessage = false;
+	if ((int) rakNetSocket->socketType == 4 && rakNetSocket->xboxConnections->Size() != 0)
 	{
-		printf("%02x", (cat::u8)data[ii]);
-	}
-	printf("\n");
-#endif
-#endif // LIBCAT_SECURITY
-
-	RakAssert(systemAddress.GetPort());
-	bool isOfflineMessage;
-	if (ProcessOfflineNetworkPacket(systemAddress, data, length, rakPeer, rakNetSocket, &isOfflineMessage, timeRead))
-	{
-		return;
-	}
-
-//	RakNet::Packet *packet;
-	RakPeer::RemoteSystemStruct *remoteSystem;
-
-	// See if this datagram came from a connected system
-	remoteSystem = rakPeer->GetRemoteSystemFromSystemAddress( systemAddress, true, true );
-	if ( remoteSystem )
-	{
-		// Handle regular incoming data
-		// HandleSocketReceiveFromConnectedPlayer is only safe to be called from the same thread as Update, which is this thread
-		if ( isOfflineMessage==false)
+		for (unsigned int i = 0; i < rakNetSocket->xboxConnections->Size(); i++)
 		{
-			remoteSystem->reliabilityLayer.HandleSocketReceiveFromConnectedPlayer(
-				data, length, systemAddress, rakPeer->pluginListNTS, remoteSystem->MTUSize,
-				rakNetSocket, &rnr, timeRead, updateBitStream);
+			if (*(*rakNetSocket->xboxConnections)[i].address == systemAddress)
+			{
+				if ((*rakNetSocket->xboxConnections)[i].encryption.flag)
+				{
+					std::vector<char> cipher(data, data + length);
+					std::vector<char> plain = DecryptData(rakNetSocket->GetEncryptionHandle(systemAddress), cipher);
+					if (plain.size() != 0)
+					{
+						if (ProcessOfflineNetworkPacket(systemAddress, plain.data(), (int) plain.size(), rakPeer, rakNetSocket, &isOfflineMessage, timeRead, 0))
+							return;
+						goto after_offline;
+					}
+					else
+					{
+						return;
+					}
+				}
+				break;
+			}
 		}
 	}
-	else
+	if (ProcessOfflineNetworkPacket(systemAddress, data, length, rakPeer, rakNetSocket, &isOfflineMessage, timeRead, 0))
+		return;
+after_offline:
+	if (systemAddress == UNASSIGNED_SYSTEM_ADDRESS)
+		return;
+	unsigned int hashIndex = SystemAddress::ToInteger(systemAddress) % ((unsigned int) rakPeer->maximumNumberOfPeers * 8);
+	RemoteSystemIndex *cur = rakPeer->remoteSystemLookup[hashIndex];
+	if (cur == 0)
+		return;
+	unsigned int index;
+	for (;;)
 	{
-		// int a=5;
-		// printf("--- Packet from unknown system %s\n", systemAddress.ToString());
+		index = cur->index;
+		if (rakPeer->remoteSystemList[index].systemAddress == systemAddress)
+			break;
+		cur = cur->next;
+		if (cur == 0)
+			return;
 	}
+	if (index == (unsigned int) -1)
+		return;
+	if (!rakPeer->remoteSystemList[index].isActive)
+		return;
+	if (isOfflineMessage)
+		return;
+	RakPeer::RemoteSystemStruct *remoteSystem = &rakPeer->remoteSystemList[index];
+	remoteSystem->reliabilityLayer.HandleSocketReceiveFromConnectedPlayer(
+		data, length, systemAddress, rakPeer->pluginListNTS, remoteSystem->MTUSize,
+		rakNetSocket, timeRead, updateBitStream);
 }
 
 }
@@ -5494,12 +5696,72 @@ unsigned int RakPeer::GenerateSeedFromGuid(void)
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 void RakPeer::DerefAllSockets(void)
 {
-	unsigned int i;
-	for (i=0; i < socketList.Size(); i++)
+	for (unsigned int i = 0; i < socketList.Size(); i++)
 	{
-		delete socketList[i];
+		RakPeerSocket *s = socketList[i];
+		int tag = (int) s->socketType;
+		if (tag == 4 || tag == 1)
+		{
+			RakNetSocket2 *inner = s->inner;
+			if (inner == 0)
+				continue;
+			delete inner;
+			s = socketList[i];
+			tag = (int) s->socketType;
+		}
+#if defined(ANDROID)
+		if ((tag & ~1) == 6)
+		{
+			DataStructures::List<RakPeerSocket::EOSNetConn> *list = s->eosNetConnections;
+			int count = (int) list->Size();
+			if (count >= 1)
+			{
+				for (int j = count - 1; j >= 0; j--)
+				{
+					RakPeerSocket::EOSNetConn &conn = (*list)[(unsigned int) j];
+					if (conn.userId != 0 && EOS_ProductUserId_IsValid(conn.userId))
+					{
+						EOS_EResult result = EpicManagerCloseConnection(conn.userId);
+						if (result != EOS_EResult::EOS_Success)
+						{
+							void *lg = reinterpret_cast<char *>(cLoggerSingleton) + 8;
+							KleiLoggerLog(lg, 2, 1,
+								"[Mobile]Failed to close connection. Error: %s",
+								EOS_EResult_ToString(result));
+						}
+					}
+					else if (conn.address)
+					{
+						delete conn.address;
+					}
+					if (j > 0)
+					{
+						s = socketList[i];
+						list = s->eosNetConnections;
+					}
+				}
+			}
+			void *lg = reinterpret_cast<char *>(cLoggerSingleton) + 8;
+			KleiLoggerLog(lg, 0, 1, "[Mobile]DestroyEOSSocket");
+			EpicManagerRemoveNotifyPeerConnectionRequest(s->eosNotifyRequest);
+			EpicManagerRemoveNotifyPeerConnectionEstablished(s->eosNotifyEstablished);
+			EpicManagerRemoveNotifyPeerConnectionInterrupted(s->eosNotifyInterrupted);
+			EpicManagerRemoveNotifyPeerConnectionClosed(s->eosNotifyClosed);
+			s->eosNotifyRequest = 0;
+			s->eosNotifyEstablished = 0;
+			s->eosNotifyInterrupted = 0;
+			s->eosNotifyClosed = 0;
+		}
+#else
+		(void) tag;
+		rakFree_Ex(s, _FILE_AND_LINE_);
+#endif
 	}
 	socketList.Clear(false, _FILE_AND_LINE_);
+}
+__attribute__((noinline)) void RakPeer::DerefAllSocketsOutOfLine(void)
+{
+	DerefAllSockets();
 }
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 unsigned int RakPeer::GetRakNetSocketFromUserConnectionSocketIndex(unsigned int userIndex) const
@@ -5507,8 +5769,16 @@ unsigned int RakPeer::GetRakNetSocketFromUserConnectionSocketIndex(unsigned int 
 	unsigned int i;
 	for (i=0; i < socketList.Size(); i++)
 	{
-		if (socketList[i]->GetUserConnectionSocketIndex()==userIndex)
+		RakPeerSocket *s = socketList[i];
+		if (IsRakSocket(s) || IsXboxSocket(s))
+		{
+			if (s->inner->GetUserConnectionSocketIndex()==userIndex)
+				return i;
+		}
+		else if ((int) s->eosSocketIndex == (int) userIndex)
+		{
 			return i;
+		}
 	}
 	RakAssert("GetRakNetSocketFromUserConnectionSocketIndex failed" && 0);
 	return (unsigned int) -1;
@@ -5566,6 +5836,9 @@ bool RakPeer::RunRecvFromOnce( RakNetSocket *s )
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 bool RakPeer::RunUpdateCycle(BitStream &updateBitStream )
 {
+#if defined(ANDROID)
+	ScopedKleiDedicatedServerMode dedicatedServerModeGuard(gameBase);
+#endif
 	RakPeer::RemoteSystemStruct * remoteSystem;
 	unsigned int activeSystemListIndex;
 	Packet *packet;
@@ -5587,18 +5860,98 @@ bool RakPeer::RunUpdateCycle(BitStream &updateBitStream )
 
 	#if   defined(WINDOWS_STORE_RT)
 	#elif defined(_WIN32)
-		if (socketList[0]->GetSocketType()==RNS2T_WINDOWS && ((RNS2_Windows*)socketList[0])->GetSocketLayerOverride())
+		if (GetRakSocket(socketList[0])->GetSocketType()==RNS2T_WINDOWS && ((RNS2_Windows*)GetRakSocket(socketList[0]))->GetSocketLayerOverride())
 		{
 			int len;
 			SystemAddress sender;
 			char dataOut[ MAXIMUM_MTU_SIZE ];
 			do {
-				len = ((RNS2_Windows*)socketList[0])->GetSocketLayerOverride()->RakNetRecvFrom(dataOut,&sender,true);
+				len = ((RNS2_Windows*)GetRakSocket(socketList[0]))->GetSocketLayerOverride()->RakNetRecvFrom(dataOut,&sender,true);
 				if (len>0)
-					ProcessNetworkPacket( sender, dataOut, len, this, socketList[0], RakNet::GetTimeUS(), updateBitStream );
+					ProcessNetworkPacket( sender, dataOut, len, this, socketList[0], RakNet::GetTimeUS(), updateBitStream, 0 );
 			} while (len>0);
 		}
+	#elif defined(ANDROID)
+		{
+			RakNetSocket2 *s0 = GetRakSocket(socketList[0]);
+			if (s0->GetSocketLayerOverride())
+			{
+				int len;
+				SystemAddress sender;
+				char dataOut[ MAXIMUM_MTU_SIZE ];
+				do {
+					len = s0->GetSocketLayerOverride()->RakNetRecvFrom(dataOut, &sender, true);
+					if (len > 0)
+						ProcessNetworkPacket( sender, dataOut, len, this, socketList[0], RakNet::GetTimeUS(), updateBitStream, 0 );
+				} while (len > 0);
+			}
+		}
 	#endif
+
+#if defined(ANDROID)
+	for (unsigned int socketIndex = 0; socketIndex < socketList.Size(); socketIndex++)
+	{
+		RakPeerSocket *eosSocket = socketList[socketIndex];
+		if (((int) eosSocket->socketType & ~1) != 6)
+			continue;
+		EOS_EResult receiveResult;
+		do
+		{
+			unsigned char gameIndex = (unsigned char) GetGameIndex();
+			char **holder = new char *[1];
+			*holder = 0;
+			unsigned int dataLength = 0;
+			EOS_ProductUserIdDetails *userIdOut = 0;
+			receiveResult = EpicManagerReceive(gameIndex, holder, &dataLength, &userIdOut);
+			if (receiveResult != EOS_EResult::EOS_NotFound)
+			{
+				if (receiveResult != EOS_EResult::EOS_Success)
+				{
+					void *logger = reinterpret_cast<char *>(cLoggerSingleton) + 8;
+					KleiLoggerLog(logger, 0, 1,
+						"[Mobile]RunUpdateCycle: epic received error: %s",
+						EOS_EResult_ToString(receiveResult));
+				}
+				else
+				{
+					SystemAddress *connAddress = 0;
+					DataStructures::List<RakPeerSocket::EOSNetConn> *list = eosSocket->eosNetConnections;
+					unsigned int listSize = list->Size();
+					for (unsigned int j = 0; j < listSize; j++)
+					{
+						if ((*list)[j].userId == userIdOut)
+						{
+							connAddress = (*list)[j].address;
+							break;
+						}
+					}
+					if (connAddress == 0)
+					{
+						connAddress = AddEOSNetConn(eosSocket, 0, userIdOut);
+						list = eosSocket->eosNetConnections;
+						listSize = list->Size();
+						for (unsigned int j = 0; j < listSize; j++)
+						{
+							if ((*list)[j].userId == userIdOut)
+							{
+								(*list)[j].flag0x10 = 1;
+								list = eosSocket->eosNetConnections;
+							}
+						}
+					}
+					SystemAddress packetAddress = *connAddress;
+					char *packetData = *holder;
+					ProcessNetworkPacket(packetAddress, packetData, (int) dataLength,
+						this, eosSocket, RakNet::GetTimeUS(), updateBitStream, 0);
+				}
+			}
+			char *dataPtr = *holder;
+			if (dataPtr)
+				delete[] dataPtr;
+			delete[] holder;
+		} while (receiveResult == EOS_EResult::EOS_Success);
+	}
+#endif
 
 //	unsigned int socketListIndex;
 	RNS2RecvStruct *recvFromStruct;
@@ -5612,7 +5965,23 @@ bool RakPeer::RunUpdateCycle(BitStream &updateBitStream )
 		}
 		if (socketListIndex!=socketList.Size())
 		*/
-			ProcessNetworkPacket(recvFromStruct->systemAddress, recvFromStruct->data, recvFromStruct->bytesRead, this, recvFromStruct->socket, recvFromStruct->timeRead, updateBitStream);
+			{
+				RakPeerSocket *recvWrapper = 0;
+				unsigned int wrapperIndex;
+				for (wrapperIndex = 0; wrapperIndex < socketList.Size(); wrapperIndex++)
+				{
+					if (GetRakSocket(socketList[wrapperIndex]) == recvFromStruct->socket)
+					{
+						recvWrapper = socketList[wrapperIndex];
+						break;
+					}
+				}
+#if defined(ANDROID)
+				ProcessNetworkPacket(recvFromStruct->systemAddress, recvFromStruct->data, recvFromStruct->bytesRead, this, recvWrapper, recvFromStruct->timeRead, updateBitStream, 0);
+#else
+				ProcessNetworkPacket(recvFromStruct->systemAddress, recvFromStruct->data, recvFromStruct->bytesRead, this, recvWrapper ? recvWrapper : socketList[0], recvFromStruct->timeRead, updateBitStream, 0);
+#endif
+			}
 			DeallocRNS2RecvStruct(recvFromStruct, _FILE_AND_LINE_);
 	}
 
@@ -5641,7 +6010,7 @@ bool RakPeer::RunUpdateCycle(BitStream &updateBitStream )
 		}
 		else if (bcs->command==BufferedCommandStruct::BCS_CLOSE_CONNECTION)
 		{
-			CloseConnectionInternal(bcs->systemIdentifier, false, true, bcs->orderingChannel, bcs->priority);
+			CloseConnectionInternal(bcs->systemIdentifier, false, true, bcs->orderingChannel, bcs->priority, bcs->notificationReason);
 		}
 		else if (bcs->command==BufferedCommandStruct::BCS_CHANGE_SYSTEM_ADDRESS)
 		{
@@ -5687,6 +6056,10 @@ bool RakPeer::RunUpdateCycle(BitStream &updateBitStream )
 
 		bufferedCommands.Deallocate(bcs, _FILE_AND_LINE_);
 	}
+
+#if defined(ANDROID)
+	HandleConnectionCancelQueue();
+#endif
 
 	if (requestedConnectionQueue.IsEmpty()==false)
 	{
@@ -5758,6 +6131,10 @@ bool RakPeer::RunUpdateCycle(BitStream &updateBitStream )
 					bitStream.Write((MessageID)ID_OPEN_CONNECTION_REQUEST_1);
 					bitStream.WriteAlignedBytes((const unsigned char*) OFFLINE_MESSAGE_DATA_ID, sizeof(OFFLINE_MESSAGE_DATA_ID));
 					bitStream.Write((MessageID)RAKNET_PROTOCOL_VERSION);
+#if defined(ANDROID)
+					RakNet::RakString regionStr(pendingKeyRequestRegion.c_str());
+					regionStr.Serialize(&bitStream);
+#endif
 					bitStream.PadWithZeroToByteLength(mtuSizes[MTUSizeIndex]-UDP_HEADER_SIZE);
 
 					char str[256];
@@ -5769,16 +6146,21 @@ bool RakPeer::RunUpdateCycle(BitStream &updateBitStream )
 					for (i=0; i < pluginListNTS.Size(); i++)
 						pluginListNTS[i]->OnDirectSocketSend((const char*) bitStream.GetData(), bitStream.GetNumberOfBitsUsed(), rcs->systemAddress);
 
-					RakNetSocket2 *socketToUse;
+					RakPeerSocket *socketToUse;
 					if (rcs->socket == 0)
 						socketToUse = socketList[rcs->socketIndex];
 					else
 						socketToUse = rcs->socket;
 
+#if defined(ANDROID)
+					if (IsRakSocket(socketToUse) || IsXboxSocket(socketToUse))
+						rcs->systemAddress.FixForIPVersion(GetRakSocket(socketToUse)->GetBoundAddress());
+#else
 					rcs->systemAddress.FixForIPVersion(socketToUse->GetBoundAddress());
+#endif
 #if !defined(__native_client__) && !defined(WINDOWS_STORE_RT)
 					if (socketToUse->IsBerkleySocket())
-						((RNS2_Berkley*)socketToUse)->SetDoNotFragment(1);
+						((RNS2_Berkley*)GetRakSocket(socketToUse))->SetDoNotFragment(1);
 #endif
 
 //					SocketLayer::SetDoNotFragment(socketToUse, 1);
@@ -5814,7 +6196,7 @@ bool RakPeer::RunUpdateCycle(BitStream &updateBitStream )
 					// SocketLayer::SetDoNotFragment(socketToUse, 0);
 #if !defined(__native_client__) && !defined(WINDOWS_STORE_RT)
 					if (socketToUse->IsBerkleySocket())
-						((RNS2_Berkley*)socketToUse)->SetDoNotFragment(0);
+						((RNS2_Berkley*)GetRakSocket(socketToUse))->SetDoNotFragment(0);
 #endif
 
 					requestedConnectionQueueIndex++;
@@ -5868,7 +6250,7 @@ bool RakPeer::RunUpdateCycle(BitStream &updateBitStream )
 				}
 			}
 
-			remoteSystem->reliabilityLayer.Update( remoteSystem->rakNetSocket, systemAddress, remoteSystem->MTUSize, timeNS, maxOutgoingBPS, pluginListNTS, &rnr, updateBitStream ); // systemAddress only used for the internet simulator test
+			remoteSystem->reliabilityLayer.Update( remoteSystem->rakNetSocket, systemAddress, remoteSystem->MTUSize, timeNS, maxOutgoingBPS, pluginListNTS, updateBitStream ); // systemAddress only used for the internet simulator test
 
 			// Check for failure conditions
 			if ( remoteSystem->reliabilityLayer.IsDeadConnection() ||
@@ -5878,9 +6260,50 @@ bool RakPeer::RunUpdateCycle(BitStream &updateBitStream )
 				(remoteSystem->connectMode==RemoteSystemStruct::REQUESTED_CONNECTION ||
 				remoteSystem->connectMode==RemoteSystemStruct::HANDLING_CONNECTION_REQUEST ||
 				remoteSystem->connectMode==RemoteSystemStruct::UNVERIFIED_SENDER)
+#if defined(ANDROID)
+				&& timeMS > remoteSystem->connectionTime && timeMS - remoteSystem->connectionTime > defaultTimeoutTime))
+#else
 				&& timeMS > remoteSystem->connectionTime && timeMS - remoteSystem->connectionTime > 10000))
+#endif
 				)
 			{
+#if defined(ANDROID)
+				RakPeerSocket *deadSocket = remoteSystem->rakNetSocket;
+				if (IsXboxSocket(deadSocket))
+				{
+					SystemAddress addrCopy = remoteSystem->systemAddress;
+					for (unsigned int j = 0; j < deadSocket->xboxConnections->Size(); j++)
+					{
+						if (*(*deadSocket->xboxConnections)[j].address == addrCopy)
+							DeinitEncryption(&(*deadSocket->xboxConnections)[j].encryption);
+					}
+					deadSocket = remoteSystem->rakNetSocket;
+					if (IsXboxSocket(deadSocket))
+					{
+						for (unsigned int j = 0; j < deadSocket->xboxConnections->Size(); j++)
+						{
+							if (*(*deadSocket->xboxConnections)[j].address == remoteSystem->systemAddress)
+							{
+								deadSocket->xboxConnections->RemoveAtIndex(j);
+								break;
+							}
+						}
+					}
+				}
+				if (((int) deadSocket->socketType & ~1) == 6)
+				{
+					DataStructures::List<RakPeerSocket::EOSNetConn> *eosList = deadSocket->eosNetConnections;
+					for (int j = (int) eosList->Size() - 1; j >= 0; j--)
+					{
+						RakPeerSocket::EOSNetConn &conn = (*eosList)[(unsigned int) j];
+						if (*conn.address == remoteSystem->systemAddress && conn.userId != 0 &&
+							EOS_ProductUserId_IsValid(conn.userId))
+							EpicManagerCloseConnection(conn.userId);
+						if (j > 0)
+							eosList = deadSocket->eosNetConnections;
+					}
+				}
+#endif
 			//	RAKNET_DEBUG_PRINTF("timeMS=%i remoteSystem->connectionTime=%i\n", timeMS, remoteSystem->connectionTime );
 
 				// Failed.  Inform the user?
@@ -5916,7 +6339,8 @@ bool RakPeer::RunUpdateCycle(BitStream &updateBitStream )
 #ifdef _DO_PRINTF
 				RAKNET_DEBUG_PRINTF("Connection dropped for player %i:%i\n", systemAddress);
 #endif
-				CloseConnectionInternal( systemAddress, false, true, 0, LOW_PRIORITY );
+				unsigned char reason = ID_DISCONNECTION_NOTIFICATION;
+				CloseConnectionInternal( systemAddress, false, true, 0, LOW_PRIORITY, reason );
 				continue;
 			}
 
@@ -5961,7 +6385,8 @@ bool RakPeer::RunUpdateCycle(BitStream &updateBitStream )
 					}
 					else
 					{
-						CloseConnectionInternal( systemAddress, false, true, 0, LOW_PRIORITY );
+						unsigned char reason = ID_DISCONNECTION_NOTIFICATION;
+						CloseConnectionInternal( systemAddress, false, true, 0, LOW_PRIORITY, reason );
 #ifdef _DO_PRINTF
 						RAKNET_DEBUG_PRINTF("Temporarily banning %i:%i for sending nonsense data\n", systemAddress);
 #endif
@@ -6030,6 +6455,23 @@ bool RakPeer::RunUpdateCycle(BitStream &updateBitStream )
 							//					RakNet::BitStream nICS_BS( data, NewIncomingConnectionStruct_Size, false );
 							//					newIncomingConnectionStruct.Deserialize( nICS_BS );
 
+#if defined(ANDROID)
+							bool suppressExternal = false;
+							RakNetSocket2 *rsInner = GetRakSocket(remoteSystem->rakNetSocket);
+							if (rsInner)
+							{
+								SocketLayerOverride *slo = rsInner->GetSocketLayerOverride();
+								if (slo)
+									suppressExternal = slo->IsExternalAddressOverridden(bsSystemAddress);
+							}
+							remoteSystem->myExternalSystemAddress = suppressExternal ? UNASSIGNED_SYSTEM_ADDRESS : bsSystemAddress;
+
+							if (!suppressExternal && firstExternalID==UNASSIGNED_SYSTEM_ADDRESS)
+							{
+								firstExternalID=bsSystemAddress;
+								firstExternalID.debugPort=ntohs(firstExternalID.address.addr4.sin_port);
+							}
+#else
 							remoteSystem->myExternalSystemAddress = bsSystemAddress;
 
 							// Bug: If A connects to B through R, A's firstExternalID is set to R. If A tries to send to R, sends to loopback because R==firstExternalID
@@ -6040,6 +6482,7 @@ bool RakPeer::RunUpdateCycle(BitStream &updateBitStream )
 								firstExternalID=bsSystemAddress;
 								firstExternalID.debugPort=ntohs(firstExternalID.address.addr4.sin_port);
 							}
+#endif
 
 							// Send this info down to the game
 							packet=AllocPacket(byteSize, data, _FILE_AND_LINE_);
@@ -6168,6 +6611,24 @@ bool RakPeer::RunUpdateCycle(BitStream &updateBitStream )
 								//						cas.Deserialize(casBitS);
 								//	systemAddress.GetPort() = remotePort;
 
+#if defined(ANDROID)
+								bool suppressExternal = false;
+								RakNetSocket2 *rsInner = GetRakSocket(remoteSystem->rakNetSocket);
+								if (rsInner)
+								{
+									SocketLayerOverride *slo = rsInner->GetSocketLayerOverride();
+									if (slo)
+										suppressExternal = slo->IsExternalAddressOverridden(externalID);
+								}
+								remoteSystem->myExternalSystemAddress = suppressExternal ? UNASSIGNED_SYSTEM_ADDRESS : externalID;
+								remoteSystem->connectMode=RemoteSystemStruct::CONNECTED;
+
+								if (!suppressExternal && firstExternalID==UNASSIGNED_SYSTEM_ADDRESS)
+								{
+									firstExternalID=externalID;
+									firstExternalID.debugPort=ntohs(firstExternalID.address.addr4.sin_port);
+								}
+#else
 								// The remote system told us our external IP, so save it
 								remoteSystem->myExternalSystemAddress = externalID;
 								remoteSystem->connectMode=RemoteSystemStruct::CONNECTED;
@@ -6180,6 +6641,7 @@ bool RakPeer::RunUpdateCycle(BitStream &updateBitStream )
 									firstExternalID=externalID;
 									firstExternalID.debugPort=ntohs(firstExternalID.address.addr4.sin_port);
 								}
+#endif
 
 								// Send the connection request complete to the game
 								packet=AllocPacket(byteSize, data, _FILE_AND_LINE_);
@@ -6492,6 +6954,294 @@ void RakPeer::FillIPList(void)
 	}
 }
 
+
+#if RAKNET_KLEI_RAKPEER_ANDROID_LAYOUT
+// ---------------------------------------------------------------------------
+// Klei fork additions (Android 2.3.1). Field offsets and bodies are taken from
+// the symbol-bearing target libDontStarve.so 2.3.1 disassembly; see
+// KLEI_DELTA.md §1.6/§3/§4 and REPORT.md for the omitted complex wrappers.
+// ---------------------------------------------------------------------------
+void RakPeer::SetGame(cGameBase *game)
+{
+	gameBase = game;
+}
+int RakPeer::GetGameIndex(void) const
+{
+	return gameIndex;
+}
+void RakPeer::SetGameIndex(int index)
+{
+	gameIndex = index;
+}
+void RakPeer::SetNetworkManager(cNetworkManager *manager)
+{
+	networkManager = manager;
+}
+cNetworkManager *RakPeer::GetNetworkManager(void)
+{
+	return networkManager;
+}
+void RakPeer::SetSteamSocketInterface(ISteamNetworkingSockets *iface)
+{
+	steamSocketInterface = iface;
+}
+ISteamNetworkingSockets *RakPeer::GetSteamSocketInterface(void)
+{
+	return steamSocketInterface;
+}
+bool RakPeer::HasPendingKeyRequest(void) const
+{
+	for (unsigned int i = 0; i < pendingKeyRequests.Size(); i++)
+	{
+		if (pendingKeyRequests[i].state == 1)
+			return true;
+	}
+	return false;
+}
+void RakPeer::NewPendingKeyRequest(SystemAddress systemAddress, std::string key)
+{
+	// Target 0x936974: no-op when an entry with the same address and key
+	// already exists, otherwise insert a fresh state=0 record.
+	EncryptionKeyRequest request = { 0, systemAddress, key, std::string(), 0, 0 };
+	for (unsigned int i = 0; i < pendingKeyRequests.Size(); i++)
+	{
+		if (pendingKeyRequests[i].systemAddress == systemAddress &&
+			pendingKeyRequests[i].key == key)
+			return;
+	}
+	pendingKeyRequests.Insert(request, __FILE__, __LINE__);
+}
+bool RakPeer::GetNextPendingKeyRequest(std::string &key, std::string &region, SystemAddress &systemAddress)
+{
+	// Target 0x927760: first state==1 record; copies key/region/address, does
+	// not remove the record.
+	unsigned int size = pendingKeyRequests.Size();
+	if (size == 0)
+		return false;
+	for (unsigned int i = 0; i < size; i++)
+	{
+		if (pendingKeyRequests[i].state == 1)
+		{
+			key = pendingKeyRequests[i].key;
+			region = pendingKeyRequests[i].region;
+			systemAddress = pendingKeyRequests[i].systemAddress;
+			return true;
+		}
+	}
+	return false;
+}
+void RakPeer::SetPendingKeyRequestRegion(SystemAddress systemAddress, std::string region)
+{
+	// Target 0x936b94: every record matching the address gets the region and
+	// state=1.
+	for (unsigned int i = 0; i < pendingKeyRequests.Size(); i++)
+	{
+		if (pendingKeyRequests[i].systemAddress == systemAddress)
+		{
+			pendingKeyRequests[i].region = region;
+			pendingKeyRequests[i].state = 1;
+		}
+	}
+}
+void RakPeer::HandleConnectionCancelQueue(void)
+{
+	// Target 0x92ea38: drain the cancel queue; for each address remove and
+	// delete matching requested-connection records.
+	connectionCancelQueueMutex.Lock();
+	while (connectionCancelQueue.Size() > 0)
+	{
+		requestedConnectionQueueMutex.Lock();
+		for (unsigned int i = 0; i < requestedConnectionQueue.Size(); )
+		{
+			if (requestedConnectionQueue[i]->systemAddress == connectionCancelQueue[0])
+			{
+				RakNet::OP_DELETE(requestedConnectionQueue[i], _FILE_AND_LINE_);
+				requestedConnectionQueue.RemoveAtIndex(i);
+				break;
+			}
+			i++;
+		}
+		requestedConnectionQueueMutex.Unlock();
+		connectionCancelQueue.RemoveAtIndex(0);
+	}
+	connectionCancelQueueMutex.Unlock();
+}
+void RakPeer::CloseConnectionWithReason(const AddressOrGUID target, const unsigned char &reason, bool sendDisconnectionNotification)
+{
+	ConnectionState state = GetConnectionState(AddressOrGUID(target));
+	CloseConnectionInternal(target, true, sendDisconnectionNotification, 0, IMMEDIATE_PRIORITY, reason);
+	if (state == IS_CONNECTED)
+		PushNotificationToProducer(AddressOrGUID(target), reason);
+}
+void RakPeer::CloseConnectionWithoutReason(const AddressOrGUID target, bool sendDisconnectionNotification)
+{
+	ConnectionState state = GetConnectionState(AddressOrGUID(target));
+	CloseConnectionInternal(target, false, sendDisconnectionNotification, 0, IMMEDIATE_PRIORITY, ID_DISCONNECTION_NOTIFICATION);
+	if (state == IS_CONNECTED)
+		PushNotificationToProducer(AddressOrGUID(target), ID_DISCONNECTION_NOTIFICATION);
+}
+void RakPeer::PushNotificationToProducer(const AddressOrGUID target, const unsigned char &reason)
+{
+	Packet *packet = AllocPacket(sizeof(unsigned char), _FILE_AND_LINE_);
+	if (packet == 0)
+		return;
+	packet->length = 1;
+	packet->bitSize = 8;
+	packet->deleteData = true;
+	packet->data[0] = reason;
+	if (target.rakNetGuid != UNASSIGNED_RAKNET_GUID)
+		packet->guid = target.rakNetGuid;
+	else
+		packet->guid = GetGuidFromSystemAddress(target.systemAddress);
+	if (target.systemAddress != UNASSIGNED_SYSTEM_ADDRESS)
+		packet->systemAddress = target.systemAddress;
+	else
+		packet->systemAddress = GetSystemAddressFromGuid(target.rakNetGuid);
+	packet->wasGeneratedLocally = true;
+	packet->systemAddress.systemIndex = (SystemIndex) GetIndexFromSystemAddress(packet->systemAddress);
+	packet->guid.systemIndex = packet->systemAddress.systemIndex;
+	AddPacketToProducer(packet);
+}
+void RakPeer::SendOpenConnectionReply1(int mtuArg, SystemAddress systemAddress, RakPeerSocket *socket)
+{
+	RakNet::BitStream bsOut;
+	bsOut.Write((MessageID)ID_OPEN_CONNECTION_REPLY_1);
+	bsOut.WriteAlignedBytes((const unsigned char*) OFFLINE_MESSAGE_DATA_ID, sizeof(OFFLINE_MESSAGE_DATA_ID));
+	bsOut.Write(GetGuidFromSystemAddress(UNASSIGNED_SYSTEM_ADDRESS));
+	bsOut.Write((unsigned char) 0); // HasCookie No (LIBCAT_SECURITY=0)
+	int capped = mtuArg < 1142 ? mtuArg : 1142;
+	unsigned short mtu = (unsigned short) (capped + UDP_HEADER_SIZE);
+	bsOut.WriteCasted<uint16_t>(mtu);
+	unsigned int usedBytes = (bsOut.GetNumberOfBitsUsed() + 7) >> 3;
+	bsOut.PadWithZeroToByteLength(mtu - usedBytes);
+	unsigned int i;
+	for (i=0; i < pluginListNTS.Size(); i++)
+		pluginListNTS[i]->OnDirectSocketSend((const char*) bsOut.GetData(), bsOut.GetNumberOfBitsUsed(), systemAddress);
+	RNS2_SendParameters bsp;
+	bsp.data = (char*) bsOut.GetData();
+	bsp.length = bsOut.GetNumberOfBytesUsed();
+	bsp.systemAddress = systemAddress;
+#if defined(__ANDROID__)
+	if (((int) socket->socketType == SOCKET_TYPE_XBOX || (int) socket->socketType == SOCKET_TYPE_RAK) &&
+		socket->inner->IsBerkleySocket())
+		((RNS2_Berkley *) socket->inner)->SetDoNotFragment(1);
+#endif
+	socket->Send(&bsp, _FILE_AND_LINE_);
+#if defined(__ANDROID__)
+	if (((int) socket->socketType == SOCKET_TYPE_XBOX || (int) socket->socketType == SOCKET_TYPE_RAK) &&
+		socket->inner->IsBerkleySocket())
+		((RNS2_Berkley *) socket->inner)->SetDoNotFragment(0);
+#endif
+}
+void RakPeer::SetEncryptionKey(SystemAddress systemAddress, const char *key, bool b)
+{
+	// Target 0x927104: remove one matching pending key request (and reply when
+	// b is true), then for Xbox sockets update the matching XboxConn or append
+	// a new XboxConn{new SystemAddress(systemAddress), name=key}.
+	for (unsigned int i = 0; i < pendingKeyRequests.Size(); i++)
+	{
+		if (pendingKeyRequests[i].systemAddress == systemAddress)
+		{
+			if (b)
+			{
+				SendOpenConnectionReply1((int) pendingKeyRequests[i].portOrMtu, pendingKeyRequests[i].systemAddress, pendingKeyRequests[i].socket);
+			}
+			pendingKeyRequests.RemoveAtIndex(i);
+			break;
+		}
+	}
+	if (!b)
+		return;
+	const char *file = __FILE__;
+	for (unsigned int i = 0; i < socketList.Size(); i++)
+	{
+		if ((int) socketList[i]->socketType != 4)
+			continue;
+		for (unsigned int j = 0; j < socketList[i]->xboxConnections->Size(); j++)
+		{
+			RakPeerSocket::XboxConn &conn = (*socketList[i]->xboxConnections)[j];
+			if (*conn.address == systemAddress)
+			{
+#if defined(ANDROID)
+				void *logger = reinterpret_cast<char *>(cLoggerSingleton) + 8;
+				const char *addrString = systemAddress.ToString(true, 124);
+				KleiLoggerLog(logger, 0, 1, "[SetEncryptionKey]Warning; updating key for address %s to %s", addrString, key);
+#endif
+				conn.name = key;
+				return;
+			}
+		}
+		RakPeerSocket::XboxConn conn;
+		conn.address = new SystemAddress(systemAddress);
+		conn.name = key;
+		socketList[i]->xboxConnections->Insert(conn, file, __LINE__);
+	}
+}
+RakPeerSocket* RakPeer::PreConnect(const char *host, unsigned short remotePort, EOS_ProductUserIdDetails *productUserId)
+{
+	if (socketList.Size() == 0)
+		return 0;
+	RakPeerSocket *eosSocket = 0;
+	for (unsigned int i = 0; i < socketList.Size(); i++)
+	{
+		RakPeerSocket *s = socketList[i];
+		if (((int) s->socketType & ~1) == 6)
+		{
+			eosSocket = s;
+			break;
+		}
+	}
+	if (eosSocket == 0)
+		return 0;
+#if defined(ANDROID)
+	void *logger = reinterpret_cast<char *>(cLoggerSingleton) + 8;
+	KleiLoggerLog(logger, 0, 1, "Preconnect EOS");
+	SystemAddress systemAddress(host, remotePort);
+	EOS_ProductUserIdDetails *existingUserId = 0;
+	for (unsigned int i = 0; i < eosSocket->eosNetConnections->Size(); i++)
+	{
+		if (*(*eosSocket->eosNetConnections)[i].address == systemAddress)
+		{
+			existingUserId = (*eosSocket->eosNetConnections)[i].userId;
+			break;
+		}
+	}
+	if (EOS_ProductUserId_IsValid(existingUserId))
+	{
+		KleiLoggerLog(logger, 0, 1, "Preconnect EOS:Already existing!");
+		return eosSocket;
+	}
+	EpicManagerAcceptConnectionUserId(productUserId);
+	unsigned char channel = (remotePort == 10998) ? 3 : 2;
+	AddEOSNetConn(eosSocket, channel, productUserId, systemAddress);
+	for (unsigned int i = 0; i < eosSocket->eosNetConnections->Size(); i++)
+	{
+		if ((*eosSocket->eosNetConnections)[i].userId == productUserId)
+			(*eosSocket->eosNetConnections)[i].flag0x10 = 1;
+	}
+#else
+	(void) host;
+	(void) remotePort;
+	(void) productUserId;
+#endif
+	return eosSocket;
+}
+#else // !RAKNET_KLEI_RAKPEER_ANDROID_LAYOUT (desktop: keep the old vtable layout)
+void RakPeer::SetGame(cGameBase *game) { (void) game; }
+int RakPeer::GetGameIndex(void) const { return 0; }
+void RakPeer::SetGameIndex(int index) { (void) index; }
+void RakPeer::SetNetworkManager(cNetworkManager *manager) { (void) manager; }
+cNetworkManager *RakPeer::GetNetworkManager(void) { return 0; }
+bool RakPeer::HasPendingKeyRequest(void) const { return false; }
+bool RakPeer::GetNextPendingKeyRequest(std::string &key, std::string &region, SystemAddress &systemAddress) { (void) key; (void) region; (void) systemAddress; return false; }
+void RakPeer::SetEncryptionKey(SystemAddress systemAddress, const char *key, bool b) { (void) systemAddress; (void) key; (void) b; }
+void RakPeer::CloseConnectionWithReason(const AddressOrGUID target, const unsigned char &reason, bool sendDisconnectionNotification) { (void) reason; CloseConnection(target, sendDisconnectionNotification, 0, LOW_PRIORITY); }
+void RakPeer::CloseConnectionWithoutReason(const AddressOrGUID target, bool sendDisconnectionNotification) { CloseConnection(target, sendDisconnectionNotification, 0, LOW_PRIORITY); }
+void RakPeer::PushNotificationToProducer(const AddressOrGUID target, const unsigned char &reason) { (void) target; (void) reason; }
+RakPeerSocket *RakPeer::PreConnect(const char *host, unsigned short remotePort, EOS_ProductUserIdDetails *productUserId) { (void) host; (void) remotePort; (void) productUserId; return 0; }
+void RakPeer::SetSteamSocketInterface(ISteamNetworkingSockets *iface) { (void) iface; }
+ISteamNetworkingSockets *RakPeer::GetSteamSocketInterface(void) { return 0; }
+#endif
 
 // #if defined(RMO_NEW_UNDEF_ALLOCATING_QUEUE)
 // #pragma pop_macro("new")

@@ -230,7 +230,7 @@ bool TCPInterface::Start(unsigned short port, unsigned short maxIncomingConnecti
 
 
 
-	errorCode = RakNet::RakThread::Create(UpdateTCPInterfaceLoop, this, threadPriority);
+	errorCode = RakNet::RakThread::Create(UpdateTCPInterfaceLoop, this, "Rak_UpdateTCPInterfaceLoop", threadPriority, -1);
 
 
 	if (errorCode!=0)
@@ -406,7 +406,7 @@ SystemAddress TCPInterface::Connect(const char* host, unsigned short remotePort,
 
 
 
-		errorCode = RakNet::RakThread::Create(ConnectionAttemptLoop, s, threadPriority);
+		errorCode = RakNet::RakThread::Create(ConnectionAttemptLoop, s, "Rak_ConnectionAttemptLoop", threadPriority, -1);
 
 		if (errorCode!=0)
 		{
@@ -516,16 +516,15 @@ Packet* TCPInterface::Receive( void )
 		for (i=0; i < messageHandlerList.Size(); i++)
 		{
 			pluginResult=messageHandlerList[i]->OnReceive(outgoingPacket);
+			if ((unsigned int) (pluginResult - RR_STOP_PROCESSING) < 2)
+			{
+				return 0;
+			}
 			if (pluginResult==RR_STOP_PROCESSING_AND_DEALLOCATE)
 			{
 				DeallocatePacket( outgoingPacket );
 				outgoingPacket=0; // Will do the loop again and get another packet
 				break; // break out of the enclosing for
-			}
-			else if (pluginResult==RR_STOP_PROCESSING)
-			{
-				outgoingPacket=0;
-				break;
 			}
 		}
 	}

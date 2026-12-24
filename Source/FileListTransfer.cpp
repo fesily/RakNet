@@ -35,6 +35,24 @@ namespace RakNet
 struct FLR_MemoryBlock
 {
 	char *flrMemoryBlock;
+	// Shipped macOS x86_64 target (r765779) stores a 16-byte value in
+	// Map<unsigned int,FLR_MemoryBlock>: node stride 24 = 4-byte key + 4 pad + 16
+	// (SetNew 0x1003d188e/0x1003d1891 copies qword @0 and dword @8; grow-copy
+	// 0x1003d33e5/0x1003d33ed copies key 4 + value 16). Dataflow in the target
+	// OnReferencePush: assignment at 0x1003d0b35 stores byteLengthOfThisFile into
+	// @8 before SetNew; an existing block is loaded whole from the node
+	// (0x1003d0aed Get, movups 16 bytes); the reader at 0x1003d0c06 bounds
+	// offset + amountToRead against @8 and refuses before the memcpy at
+	// 0x1003d0c24. So @8 is the copy-range bound of the block, equal to the
+	// allocation size. Name, type and business meaning remain UNKNOWN.
+	// Evidence: REWORK/evidence/facts.jsonl and REWORK/raw/ in
+	// builds/raknet-orca/run_b5954ba86216/P1-followup-a272/REWORK/.
+	// Android 2.3.1 target: Map<unsigned int,FLR_MemoryBlock> node stride is
+	// 16 bytes and SetNew copies only the pointer at +0 (0x919124 `ldr x23,[x2]`;
+	// 0x919154 `lsl x12,x12,#4`), so the 16-byte value extension is desktop-only.
+#if !defined(ANDROID)
+	unsigned int unknown0x8;
+#endif
 };
 
 struct FileListReceiver
@@ -62,6 +80,20 @@ struct FileListReceiver
 } // namespace RakNet
 
 using namespace RakNet;
+
+#if defined(__ANDROID__)
+static void WriteNetworkUInt16(RakNet::BitStream &bs, const unsigned short &value)
+{
+	if (RakNet::BitStream::IsNetworkOrderInternal())
+		bs.WriteBits((const unsigned char *) &value, 16, true);
+	else
+	{
+		unsigned char reversed[2];
+		RakNet::BitStream::ReverseBytes((unsigned char *) &value, reversed, 2);
+		bs.WriteBits(reversed, 16, true);
+	}
+}
+#endif
 
 FileListReceiver::FileListReceiver() {filesReceived=0; setTotalDownloadedLength=0; partLength=1; DataStructures::Map<unsigned int, FLR_MemoryBlock>::IMPLEMENT_DEFAULT_COMPARISON();}
 FileListReceiver::~FileListReceiver() {
@@ -138,6 +170,10 @@ unsigned short FileListTransfer::SetupReceive(FileListTransferCBInterface *handl
 	receiver->gotSetHeader=false;
 	receiver->deleteDownloadHandler=deleteHandler;
 	receiver->setID=setId;
+#if defined(ANDROID)
+	receiver->setCount=0;
+	receiver->setTotalFinalLength=0;
+#endif
 	fileListReceivers.Set(setId, receiver);
 	oldId=setId;
 	if (++setId==(unsigned short)-1)
@@ -346,6 +382,7 @@ bool FileListTransfer::DecodeSetHeader(Packet *packet)
 bool FileListTransfer::DecodeFile(Packet *packet, bool isTheFullFile)
 {
 	FileListTransferCBInterface::OnFileStruct onFileStruct;
+	onFileStruct.networkManager=0;
 	RakNet::BitStream inBitStream(packet->data, packet->length, false);
 	inBitStream.IgnoreBits(8);
 
@@ -399,6 +436,7 @@ bool FileListTransfer::DecodeFile(Packet *packet, bool isTheFullFile)
 
 	onFileStruct.numberOfFilesInThisSet=fileListReceiver->setCount;
 	onFileStruct.byteLengthOfThisSet=fileListReceiver->setTotalFinalLength;
+	onFileStruct.networkManager=rakPeerInterface->GetNetworkManager();
 
 	if (isTheFullFile)
 	{
@@ -687,6 +725,7 @@ void FileListTransfer::OnReferencePush(Packet *packet, bool isTheFullFile)
 	}
 
 	FileListTransferCBInterface::OnFileStruct onFileStruct;
+	onFileStruct.networkManager=0;
 	RakNet::BitStream inBitStream(packet->data, packet->length, false);
 	inBitStream.IgnoreBits(8);
 
@@ -759,7 +798,12 @@ void FileListTransfer::OnReferencePush(Packet *packet, bool isTheFullFile)
 	FLR_MemoryBlock mb;
 	if (fileListReceiver->pushedFiles.Has(onFileStruct.fileIndex)==false)
 	{
-		mb.flrMemoryBlock=(char*) rakMalloc_Ex(onFileStruct.byteLengthOfThisFile, _FILE_AND_LINE_);
+#if !defined(ANDROID)
+		// Desktop target stores the allocation size as the value's copy-range bound
+		// before SetNew (0x1003d0b28 bound check, 0x1003d0b35 store).
+		mb.unknown0x8=onFileStruct.byteLengthOfThisFile;
+#endif
+		mb.flrMemoryBlock=(char*) rakMalloc_Ex(onFileStruct.byteLengthOfThisFile, _FILE_AND_LINE_ );
 		fileListReceiver->pushedFiles.SetNew(onFileStruct.fileIndex, mb);
 	}
 	else
@@ -783,6 +827,13 @@ void FileListTransfer::OnReferencePush(Packet *packet, bool isTheFullFile)
 	{
 		if (mb.flrMemoryBlock)
 		{
+#if !defined(ANDROID)
+			// Desktop target refuses when offset + amountToRead exceeds the stored
+			// bound (0x1003d0c06: mov eax,[rsp+38h]; cmp rcx,rax; ja cleanup/return).
+			// Android target has no FLR_MemoryBlock length field and no such check.
+			if ((unsigned long long)offset + amountToRead > mb.unknown0x8)
+				return;
+#endif
 			// Either the very first block, or a subsequent block and allocateIrIDataChunkAutomatically was true for the first block
 			memcpy(mb.flrMemoryBlock+offset, inBitStream.GetData()+BITS_TO_BYTES(inBitStream.GetReadOffset()), amountToRead);
 			fps.iriDataChunk=mb.flrMemoryBlock+offset;
@@ -812,6 +863,7 @@ void FileListTransfer::OnReferencePush(Packet *packet, bool isTheFullFile)
 	onFileStruct.fileData=mb.flrMemoryBlock;
 	onFileStruct.senderSystemAddress=packet->systemAddress;
 	onFileStruct.senderGuid=packet->guid;
+	onFileStruct.networkManager=rakPeerInterface->GetNetworkManager();
 
 	unsigned int totalNotifications;
 	unsigned int currentNotificationIndex;
@@ -980,7 +1032,7 @@ int SendIRIToAddressCB(FileListTransfer::ThreadData threadData, bool *returnOutp
 			}
 
 			// Read the next file chunk
-			bytesRead=ftp->incrementalReadInterface->GetFilePart(ftp->fileListNode.fullPathToFile, ftp->currentOffset, ftp->chunkSize, buff, ftp->fileListNode.context);
+			bytesRead=ftp->incrementalReadInterface->GetFilePart(ftp->fileListNode.fullPathToFile, ftp->currentOffset, ftp->chunkSize, buff, ftp->fileListNode.context, threadData.fileListTransfer->GetRakPeerInterface()->GetNetworkManager());
 
 			bool done = ftp->fileListNode.dataLengthBytes == ftp->currentOffset+bytesRead;
 			while (done && ftp->currentOffset==0 && smallFileTotalSize<ftp->chunkSize)
@@ -1020,7 +1072,7 @@ int SendIRIToAddressCB(FileListTransfer::ThreadData threadData, bool *returnOutp
 				ftp = ftpr->filesToPush.Pop();
 				////ftpr->filesToPushMutex.Unlock();
 
-				bytesRead=ftp->incrementalReadInterface->GetFilePart(ftp->fileListNode.fullPathToFile, ftp->currentOffset, ftp->chunkSize, buff, ftp->fileListNode.context);
+				bytesRead=ftp->incrementalReadInterface->GetFilePart(ftp->fileListNode.fullPathToFile, ftp->currentOffset, ftp->chunkSize, buff, ftp->fileListNode.context, threadData.fileListTransfer->GetRakPeerInterface()->GetNetworkManager());
 				done = ftp->fileListNode.dataLengthBytes == ftp->currentOffset+bytesRead;
 			}
 
@@ -1029,13 +1081,25 @@ int SendIRIToAddressCB(FileListTransfer::ThreadData threadData, bool *returnOutp
 			outBitstream.Write((MessageID)ID_FILE_LIST_REFERENCE_PUSH);
 			// outBitstream.Write(ftp->fileListNode.context);
 			outBitstream << ftp->fileListNode.context;
+#if defined(__ANDROID__)
+			WriteNetworkUInt16(outBitstream, setId);
+#else
 			outBitstream.Write(setId);
+#endif
 			StringCompressor::Instance()->EncodeString(ftp->fileListNode.filename, 512, &outBitstream);
+#if defined(__ANDROID__)
+			outBitstream.WriteCompressedNetworkUInt32(ftp->setIndex);
+			outBitstream.WriteCompressedNetworkUInt32(ftp->fileListNode.dataLengthBytes); // Original length in bytes
+			outBitstream.WriteCompressedNetworkUInt32(ftp->currentOffset);
+			ftp->currentOffset+=bytesRead;
+			outBitstream.WriteCompressedNetworkUInt32(bytesRead);
+#else
 			outBitstream.WriteCompressed(ftp->setIndex);
 			outBitstream.WriteCompressed(ftp->fileListNode.dataLengthBytes); // Original length in bytes
 			outBitstream.WriteCompressed(ftp->currentOffset);
 			ftp->currentOffset+=bytesRead;
 			outBitstream.WriteCompressed(bytesRead);
+#endif
 			outBitstream.Write(done);
 
 			for (unsigned int flpcIndex=0; flpcIndex < fileListTransfer->fileListProgressCallbacks.Size(); flpcIndex++)
@@ -1156,6 +1220,18 @@ unsigned int FileListTransfer::GetPendingFilesToAddress(SystemAddress recipient)
 	fileToPushRecipientListMutex.Unlock();
 	
 	return 0;
+}
+
+namespace DataStructures
+{
+	template Map<unsigned int, RakNet::FLR_MemoryBlock, &defaultMapKeyComparison<unsigned int> >::~Map();
+	template void Map<unsigned int, RakNet::FLR_MemoryBlock, &defaultMapKeyComparison<unsigned int> >::SetNew(unsigned int const&, RakNet::FLR_MemoryBlock const&);
+	template Map<unsigned short, RakNet::FileListReceiver*, &defaultMapKeyComparison<unsigned short> >::~Map();
+	template void List<Map<unsigned short, RakNet::FileListReceiver*, &defaultMapKeyComparison<unsigned short> >::MapNode>::Insert(const Map<unsigned short, RakNet::FileListReceiver*, &defaultMapKeyComparison<unsigned short> >::MapNode&, unsigned int, const char*, unsigned int);
+}
+namespace RakNet
+{
+	template void OP_DELETE<FileListReceiver>(FileListReceiver*, const char*, unsigned int);
 }
 
 #ifdef _MSC_VER

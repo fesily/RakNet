@@ -297,6 +297,11 @@ protected:
 	DataStructures::List<GroupPunchRequest*> groupPunchRequests;
 	void UpdateGroupPunchOnNatResult(SystemAddress facilitator, RakNetGUID targetSystem, SystemAddress targetSystemAddress, int result); // 0=failed, 1=success, 2=ignore
 	*/
+#if defined(__ANDROID__)
+public:
+	typedef AddrAndGuid KleiAddrAndGuid;
+	typedef DSTAndFac KleiDSTAndFac;
+#endif
 };
 
 } // namespace RakNet

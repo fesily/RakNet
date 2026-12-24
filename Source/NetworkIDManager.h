@@ -70,8 +70,17 @@ protected:
 	NetworkIDObject *networkIdHash[NETWORK_ID_MANAGER_HASH_LENGTH];
 	unsigned int NetworkIDToHashIndex(NetworkID networkId);
 	uint64_t startingOffset;
+	/// Klei fork: local NetworkID range. Target layout (arm64 2.3.1,
+	/// types_android.hpp:3010) has startingOffset@0x2008, localRangeLow@0x2010,
+	/// localRangeHigh@0x2018 (sizeof 0x2020, engine allocates 0x2020).
+	uint64_t localRangeLow;
+	uint64_t localRangeHigh;
 	/// \internal
 	NetworkID GetNewNetworkID(void);
+public:
+	/// Klei fork: restrict locally generated NetworkIDs to [low, high].
+	/// Target body at 0x91f598; see KLEI_DELTA.md §6.
+	void SetLocalRange(uint64_t low, uint64_t high);
 
 };
 

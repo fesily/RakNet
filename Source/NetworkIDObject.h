@@ -54,7 +54,7 @@ public:
 	/// \pre You must first call SetNetworkIDManager before using this function
 	/// \retval UNASSIGNED_NETWORK_ID UNASSIGNED_NETWORK_ID is returned IsNetworkIDAuthority() is false and SetNetworkID() was not previously called.  This is also returned if you call this function in the constructor.
 	/// \retval 0-65534 Any other value is a valid NetworkID.  NetworkIDs start at 0 and go to 65534, wrapping at that point.
-	virtual NetworkID GetNetworkID( void );
+	virtual NetworkID GetNetworkID( void ) const;
 	
 	/// Sets the NetworkID for this instance.  Usually this is called by the clients and determined from the servers.  However, if you save multiplayer games you would likely use
 	/// This on load as well.	

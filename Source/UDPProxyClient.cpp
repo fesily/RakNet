@@ -212,7 +212,7 @@ PluginReceiveResult UDPProxyClient::OnReceive(Packet *packet)
 							// Send a datagram to the proxy, so if we are behind a router, that router adds an entry to the routing table.
 							// Otherwise the router would block the incoming datagrams from source
 							// It doesn't matter if the message actually arrives as long as it goes through the router
-							rakPeerInterface->Ping(serverIP.C_String(), forwardingPort, false);
+							rakPeerInterface->Ping(serverIP.C_String(), forwardingPort, false, false, std::string(), 0);
 
 							if (resultHandler)
 								resultHandler->OnForwardingNotification(serverIP.C_String(), forwardingPort, packet->systemAddress, senderAddress, targetAddress, targetGuid, this);
@@ -268,7 +268,7 @@ void UDPProxyClient::OnPingServers(Packet *packet)
 		swp.ping=DEFAULT_UNRESPONSIVE_PING_TIME_COORDINATOR;
 		psg->serversToPing.Push(swp, _FILE_AND_LINE_ );
 		swp.serverAddress.ToString(false,ipStr);
-		rakPeerInterface->Ping(ipStr,swp.serverAddress.GetPort(),false,0);
+		rakPeerInterface->Ping(ipStr,swp.serverAddress.GetPort(),false,false,std::string(),0);
 	}
 	pingServerGroups.Push(psg,_FILE_AND_LINE_);
 }

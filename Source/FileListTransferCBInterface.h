@@ -25,6 +25,8 @@
 namespace RakNet
 {
 
+class cNetworkManager;
+
 /// \brief Used by FileListTransfer plugin as a callback for when we get a file.
 /// \details You get the last file when fileIndex==numberOfFilesInThisSet
 /// \sa FileListTransfer
@@ -71,6 +73,8 @@ public:
 
 		/// \brief Who sent this file. Not valid when using TCP, only RakPeer (UDP)
 		RakNetGUID senderGuid;
+		/// \brief Engine network manager (Klei fork extension at +624)
+		cNetworkManager *networkManager;
 	};
 
 	// Note: If this structure is changed the struct in the swig files need to be changed as well

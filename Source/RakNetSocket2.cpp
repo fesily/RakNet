@@ -57,13 +57,18 @@ using namespace RakNet;
 #endif
 
 void RakNetSocket2Allocator::DeallocRNS2(RakNetSocket2 *s) {RakNet::OP_DELETE(s,_FILE_AND_LINE_);}
-RakNetSocket2::RakNetSocket2() {eventHandler=0;}
+RakNetSocket2::RakNetSocket2() {eventHandler=0; isEncryptedSocket=false;}
+void RakNetSocket2::SetSocketLayerOverride(SocketLayerOverride *_slo) {(void) _slo;}
+SocketLayerOverride* RakNetSocket2::GetSocketLayerOverride(void) {return 0;}
+bool RakNetSocket2::IsEncryptedSocket(void) const {return isEncryptedSocket;}
+void RakNetSocket2::SetEncryptedSocket(bool encrypted) {isEncryptedSocket=encrypted;}
 RakNetSocket2::~RakNetSocket2() {}
 void RakNetSocket2::SetRecvEventHandler(RNS2EventHandler *_eventHandler) {eventHandler=_eventHandler;}
 RNS2Type RakNetSocket2::GetSocketType(void) const {return socketType;}
 void RakNetSocket2::SetSocketType(RNS2Type t) {socketType=t;}
 bool RakNetSocket2::IsBerkleySocket(void) const {
-	return socketType!=RNS2T_CHROME && socketType!=RNS2T_WINDOWS_STORE_8;
+	// Target 0x926694 truth table: false for 0, 4, and 11; true otherwise.
+	return socketType!=RNS2T_CHROME && socketType!=RNS2T_WINDOWS_STORE_8 && socketType!=11;
 }
 SystemAddress RakNetSocket2::GetBoundAddress(void) const {return boundAddress;}
 
@@ -281,7 +286,11 @@ void RNS2_NativeClient::Update(void)
 #else // defined(__native_client__)
 bool IRNS2_Berkley::IsPortInUse(unsigned short port, const char *hostAddress, unsigned short addressFamily, int type ) {
 	RNS2_BerkleyBindParameters bbp;
+#if defined(ANDROID)
+	*reinterpret_cast<unsigned char *>(&bbp.remotePortRakNetWasStartedOn_PS3_PS4_PSP2)=0;
+#else
 	bbp.remotePortRakNetWasStartedOn_PS3_PS4_PSP2=0;
+#endif
 	bbp.port=port; bbp.hostAddress=(char*) hostAddress;	bbp.addressFamily=addressFamily;
 	bbp.type=type; bbp.protocol=0; bbp.nonBlockingSocket=false;
 	bbp.setBroadcast=false;	bbp.doNotFragment=false; bbp.protocol=0;
@@ -359,11 +368,14 @@ unsigned RNS2_Berkley::RecvFromLoopInt(void)
 			if (recvFromStruct->bytesRead>0)
 			{
 				RakAssert(recvFromStruct->systemAddress.GetPort());
+#if defined(ANDROID)
+				(void) recvFromStruct->systemAddress.GetPort();
+#endif
 				binding.eventHandler->OnRNS2Recv(recvFromStruct);
 			}
 			else
 			{
-				RakSleep(0);
+				RakSleep(1);
 				binding.eventHandler->DeallocRNS2RecvStruct(recvFromStruct, _FILE_AND_LINE_);
 			}
 		}
@@ -379,7 +391,10 @@ unsigned RNS2_Berkley::RecvFromLoopInt(void)
 RNS2_Berkley::RNS2_Berkley()
 {
 	rns2Socket=(RNS2Socket)INVALID_SOCKET;
+	slo=0;
 }
+void RNS2_Berkley::SetSocketLayerOverride(SocketLayerOverride *_slo) {slo=_slo;}
+SocketLayerOverride* RNS2_Berkley::GetSocketLayerOverride(void) {return slo;}
 RNS2_Berkley::~RNS2_Berkley()
 {
 	if (rns2Socket!=INVALID_SOCKET)
@@ -394,16 +409,14 @@ RNS2_Berkley::~RNS2_Berkley()
 	}
 
 }
-int RNS2_Berkley::CreateRecvPollingThread(int threadPriority)
+int RNS2_Berkley::CreateRecvPollingThread(int threadPriority, int stackSize)
 {
 	endThreads=false;
 
-
-
-
-
-
-	int errorCode = RakNet::RakThread::Create(RecvFromLoop, this, threadPriority);
+	// Target 0x926c58: formatted name + 5-arg RakThread::Create(priority, stackSize).
+	char threadName[64];
+	sprintf(threadName, "Rak_RecvFromPolling_%p", this);
+	int errorCode = RakNet::RakThread::Create(RecvFromLoop, this, threadName, threadPriority, stackSize);
 
 	return errorCode;
 }
@@ -506,7 +519,17 @@ void RNS2_Windows::SetSocketLayerOverride(SocketLayerOverride *_slo) {slo = _slo
 SocketLayerOverride* RNS2_Windows::GetSocketLayerOverride(void) {return slo;}
 #else
 RNS2BindResult RNS2_Linux::Bind( RNS2_BerkleyBindParameters *bindParameters, const char *file, unsigned int line ) {return BindShared(bindParameters, file, line);}
-RNS2SendResult RNS2_Linux::Send( RNS2_SendParameters *sendParameters, const char *file, unsigned int line ) {return Send_Windows_Linux_360NoVDP(rns2Socket,sendParameters, file, line);}
+RNS2SendResult RNS2_Linux::Send( RNS2_SendParameters *sendParameters, const char *file, unsigned int line )
+{
+	SocketLayerOverride *overrideLayer = slo;
+	if (overrideLayer)
+	{
+		int result = overrideLayer->RakNetSendTo(sendParameters->data, sendParameters->length, sendParameters->systemAddress);
+		if (result >= 0)
+			return result;
+	}
+	return Send_Windows_Linux_360NoVDP(rns2Socket, sendParameters, file, line);
+}
 void RNS2_Linux::GetMyIP( SystemAddress addresses[MAXIMUM_NUMBER_OF_INTERNAL_IDS] ) {return GetMyIP_Windows_Linux(addresses);}
 #endif // Linux
 

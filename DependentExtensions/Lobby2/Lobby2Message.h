@@ -316,7 +316,7 @@ struct Lobby2Message
 	/// Print the result of DebugMsg
 	virtual void DebugPrintf(void) const
 	{
-		RakNet::RakString out; DebugMsg(out); printf(out.C_String());
+		RakNet::RakString out; DebugMsg(out); printf("%s", out.C_String());
 	}
 	
 	/// Result of the operation. L2RC_SUCCESS means the result completed. Anything else means an error

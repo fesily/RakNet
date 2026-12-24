@@ -42,6 +42,28 @@ struct RNS2_BerkleyBindParameters;
 struct RNS2_SendParameters;
 typedef int RNS2Socket;
 
+// Klei fork: the socket-layer override seam is available on Android too (the
+// upstream tree only defines it under _WIN32). Target exports its typeinfo and
+// RNS2_Berkley/RakNetSocket2 Set/GetSocketLayerOverride on Android.
+class RAK_DLL_EXPORT SocketLayerOverride
+{
+public:
+	SocketLayerOverride() {}
+	virtual ~SocketLayerOverride() {}
+
+	/// Called when SendTo would otherwise occur.
+	virtual int RakNetSendTo( const char *data, int length, const SystemAddress &systemAddress )=0;
+
+	/// Called when RecvFrom would otherwise occur. Return number of bytes read. Write data into dataOut
+	virtual int RakNetRecvFrom( char dataOut[ MAXIMUM_MTU_SIZE ], SystemAddress *senderOut, bool calledFromMainThread )=0;
+#if defined(ANDROID)
+	/// Klei fork (target _ZTV23cPunchthroughPluginBase secondary vtable +0x20,
+	/// called in RakPeer::RunUpdateCycle 0x93b52c / 0x93c258): returns true to
+	/// suppress recording external address from an overridden socket.
+	virtual bool IsExternalAddressOverridden( const SystemAddress &systemAddress )=0;
+#endif
+};
+
 enum RNS2BindResult
 {
 	BR_SUCCESS,
@@ -57,11 +79,15 @@ enum RNS2Type
 	RNS2T_WINDOWS_STORE_8,
 	RNS2T_PS3,
 	RNS2T_PS4,
+	// Two unnamed Klei enum slots are pinned by the Android target:
+	// AllocRNS2 sets LINUX=10 and IsBerkleySocket's bitmask excludes 0 and 4.
+	RNS2T_KLEI_UNKNOWN_3,
 	RNS2T_CHROME,
 	RNS2T_VITA,
 	RNS2T_XBOX_360,
 	RNS2T_XBOX_720,
 	RNS2T_WINDOWS,
+	RNS2T_KLEI_UNKNOWN_9,
 	RNS2T_LINUX
 };
 
@@ -79,7 +105,14 @@ struct RNS2RecvStruct
 
 
 
+#if defined(ANDROID)
+	// Android 2.3.1 target layout (from 0x92645c/0x926464/0x92646c and
+	// RakPeer::AllocRNS2RecvStruct size 1216): data is 1170 bytes, bytesRead
+	// @1172, SystemAddress @1176, timeRead @1200, socket @1208.
+	char data[MAXIMUM_MTU_SIZE - 30];
+#else
 	char data[MAXIMUM_MTU_SIZE];
+#endif
 
 	int bytesRead;
 	SystemAddress systemAddress;
@@ -126,6 +159,13 @@ public:
 	unsigned int GetUserConnectionSocketIndex(void) const;
 	void SetUserConnectionSocketIndex(unsigned int i);
 	RNS2EventHandler * GetEventHandler(void) const;
+	// Klei fork (target 0x926f38/0x926f3c): base-class no-op seam; RNS2_Berkley
+	// overrides it with a real pointer at +0xa8. Target vtable slots 3/4.
+	virtual void SetSocketLayerOverride(SocketLayerOverride *_slo);
+	virtual SocketLayerOverride* GetSocketLayerOverride(void);
+	// Klei fork (target 0x926778/0x926780): flag at +0x30.
+	bool IsEncryptedSocket(void) const;
+	void SetEncryptedSocket(bool encrypted);
 
 	// ----------- STATICS ------------
 	static void GetMyIP( SystemAddress addresses[MAXIMUM_NUMBER_OF_INTERNAL_IDS] );
@@ -136,6 +176,7 @@ protected:
 	RNS2Type socketType;
 	SystemAddress boundAddress;
 	unsigned int userConnectionSocketIndex;
+	bool isEncryptedSocket;
 };
 
 #if defined(WINDOWS_STORE_RT)
@@ -266,7 +307,11 @@ struct RNS2_BerkleyBindParameters
 	int doNotFragment;
 	int pollingThreadPriority;
 	RNS2EventHandler *eventHandler;
+#if defined(ANDROID)
+	unsigned char remotePortRakNetWasStartedOn_PS3_PS4_PSP2;
+#else
 	unsigned short remotePortRakNetWasStartedOn_PS3_PS4_PSP2;
+#endif
 };
 
 // Every platform except Windows Store 8 can use the Berkley sockets interface
@@ -287,12 +332,16 @@ class RNS2_Berkley : public IRNS2_Berkley
 public:
 	RNS2_Berkley();
 	virtual ~RNS2_Berkley();
-	int CreateRecvPollingThread(int threadPriority);
+	// Klei fork (target 0x926c58): stackSize forwarded to the 5-arg
+	// RakThread::Create (which ignores it and uses 0x40000).
+	int CreateRecvPollingThread(int threadPriority, int stackSize=0);
 	void SignalStopRecvPollingThread(void);
 	void BlockOnStopRecvPollingThread(void);
 	const RNS2_BerkleyBindParameters *GetBindings(void) const;
 	RNS2Socket GetSocket(void) const;
 	void SetDoNotFragment( int opt );
+	virtual void SetSocketLayerOverride(SocketLayerOverride *_slo);
+	virtual SocketLayerOverride* GetSocketLayerOverride(void);
 
 protected:
 	// Used by other classes
@@ -318,6 +367,8 @@ protected:
 	unsigned RecvFromLoopInt(void);
 	RakNet::LocklessUint32_t isRecvFromLoopThreadActive;
 	volatile bool endThreads;
+	// Klei fork: socket-layer override pointer at +0xa8 (target 0x926dec/0x926df4).
+	SocketLayerOverride *slo;
 	// Constructor not called!
 
 #if defined(__APPLE__)
@@ -398,20 +449,6 @@ protected:
 
 
 #if   defined(_WIN32)
-
-class RAK_DLL_EXPORT SocketLayerOverride
-{
-public:
-	SocketLayerOverride() {}
-	virtual ~SocketLayerOverride() {}
-
-	/// Called when SendTo would otherwise occur.
-	virtual int RakNetSendTo( const char *data, int length, const SystemAddress &systemAddress )=0;
-
-	/// Called when RecvFrom would otherwise occur. Return number of bytes read. Write data into dataOut
-	// Return -1 to use RakNet's normal recvfrom, 0 to abort RakNet's normal recvfrom, and positive to return data
-	virtual int RakNetRecvFrom( char dataOut[ MAXIMUM_MTU_SIZE ], SystemAddress *senderOut, bool calledFromMainThread )=0;
-};
 
 class RNS2_Windows : public RNS2_Berkley, public RNS2_Windows_Linux_360
 {

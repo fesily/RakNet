@@ -24,6 +24,14 @@
 #include "DS_List.h"
 #include "RakNetSmartPtr.h"
 #include "RakNetSocket2.h"
+#include "RakPeerSocket.h"
+#include <string>
+
+class cGameBase;
+class cGame;
+class cNetworkManager;
+class ISteamNetworkingSockets;
+class EOS_ProductUserIdDetails;
 
 namespace RakNet
 {
@@ -48,6 +56,17 @@ public:
 	///Destructor
 	virtual ~RakPeerInterface()	{}
 
+	// Klei fork additions (Android 2.3.1): virtuals inserted ahead of Startup in the target
+	// RakPeer vtable, in this exact order (see _ZTVN6RakNet7RakPeerE).
+	virtual void SetNetworkManager( cNetworkManager *manager )=0;
+	virtual cNetworkManager *GetNetworkManager( void )=0;
+	virtual void SetGame( cGameBase *game )=0;
+	virtual void SetGameIndex( int index )=0;
+	virtual int GetGameIndex( void ) const=0;
+	virtual void SetEncryptionKey( SystemAddress systemAddress, const char *key, bool b )=0;
+	virtual bool HasPendingKeyRequest( void ) const=0;
+	virtual bool GetNextPendingKeyRequest( std::string &key, std::string &region, SystemAddress &systemAddress )=0;
+
 	// --------------------------------------------------------------------------------------------Major Low Level Functions - Functions needed by most users--------------------------------------------------------------------------------------------
 	/// \brief Starts the network threads, opens the listen port.
 	/// \details You must call this before calling Connect().
@@ -61,7 +80,7 @@ public:
 	/// \param[in] socketDescriptorCount The size of the \a socketDescriptors array.  Pass 1 if you are not sure what to pass.
 	/// \param[in] threadPriority Passed to the thread creation routine. Use THREAD_PRIORITY_NORMAL for Windows. For Linux based systems, you MUST pass something reasonable based on the thread priorities for your application.
 	/// \return RAKNET_STARTED on success, otherwise appropriate failure enumeration.
-	virtual StartupResult Startup( unsigned int maxConnections, SocketDescriptor *socketDescriptors, unsigned socketDescriptorCount, int threadPriority=-99999 )=0;
+	virtual StartupResult Startup( unsigned int maxConnections, SocketDescriptor *socketDescriptors, unsigned socketDescriptorCount, int threadPriority=-99999, bool bExtra=false )=0;
 
 	/// If you accept connections, you must call this or else security will not be enabled for incoming connections.
 	/// This feature requires more round trips, bandwidth, and CPU time for the connection handshake
@@ -137,6 +156,7 @@ public:
 	/// \note CONNECTION_ATTEMPT_STARTED does not mean you are already connected!
 	/// \note It is possible to immediately get back ID_CONNECTION_ATTEMPT_FAILED if you exceed the maxConnections parameter passed to Startup(). This could happen if you call CloseConnection() with sendDisconnectionNotificaiton true, then immediately call Connect() before the connection has closed.
 	virtual ConnectionAttemptResult Connect( const char* host, unsigned short remotePort, const char *passwordData, int passwordDataLength, PublicKey *publicKey=0, unsigned connectionSocketIndex=0, unsigned sendConnectionAttemptCount=12, unsigned timeBetweenSendConnectionAttemptsMS=500, RakNet::TimeMS timeoutTime=0 )=0;
+	virtual ConnectionAttemptResult Connect( const char* host, unsigned short remotePort, unsigned short vPort, const char *passwordData, int passwordDataLength, PublicKey *publicKey=0, unsigned connectionSocketIndex=0, unsigned sendConnectionAttemptCount=12, unsigned timeBetweenSendConnectionAttemptsMS=500, RakNet::TimeMS timeoutTime=0 )=0;
 
 	/// \brief Connect to the specified host (ip or domain name) and server port, using a shared socket from another instance of RakNet
 	/// \param[in] host Either a dotted IP address or a domain name
@@ -149,7 +169,7 @@ public:
 	/// \param[in] timeoutTime How long to keep the connection alive before dropping it on unable to send a reliable message. 0 to use the default from SetTimeoutTime(UNASSIGNED_SYSTEM_ADDRESS);
 	/// \return CONNECTION_ATTEMPT_STARTED on successful initiation. Otherwise, an appropriate enumeration indicating failure.
 	/// \note CONNECTION_ATTEMPT_STARTED does not mean you are already connected!
-	virtual ConnectionAttemptResult ConnectWithSocket(const char* host, unsigned short remotePort, const char *passwordData, int passwordDataLength, RakNetSocket2* socket, PublicKey *publicKey=0, unsigned sendConnectionAttemptCount=12, unsigned timeBetweenSendConnectionAttemptsMS=500, RakNet::TimeMS timeoutTime=0)=0;
+	virtual ConnectionAttemptResult ConnectWithSocket(const char* host, unsigned short remotePort, const char *passwordData, int passwordDataLength, RakPeerSocket* socket, PublicKey *publicKey=0, unsigned sendConnectionAttemptCount=12, unsigned timeBetweenSendConnectionAttemptsMS=500, RakNet::TimeMS timeoutTime=0)=0;
 
 	/// \brief Connect to the specified network ID (Platform specific console function)
 	/// \details Does built-in NAt traversal
@@ -260,6 +280,10 @@ public:
 	/// \param[in] channel Which ordering channel to send the disconnection notification on, if any
 	/// \param[in] disconnectionNotificationPriority Priority to send ID_DISCONNECTION_NOTIFICATION on.
 	virtual void CloseConnection( const AddressOrGUID target, bool sendDisconnectionNotification, unsigned char orderingChannel=0, PacketPriority disconnectionNotificationPriority=LOW_PRIORITY )=0;
+	// Klei fork additions (target RakPeer vtable slots 36..38).
+	virtual void CloseConnectionWithReason( const AddressOrGUID target, const unsigned char &reason, bool sendDisconnectionNotification )=0;
+	virtual void CloseConnectionWithoutReason( const AddressOrGUID target, bool sendDisconnectionNotification )=0;
+	virtual void PushNotificationToProducer( const AddressOrGUID target, const unsigned char &reason )=0;
 
 	/// Returns if a system is connected, disconnected, connecting in progress, or various other states
 	/// \param[in] systemIdentifier The system we are referring to
@@ -315,6 +339,8 @@ public:
 	/// This is a security measure which is disabled by default, but can be set to true to prevent attackers from using up all connection slots
 	/// \param[in] b True to limit connections from the same ip to at most 1 per 100 milliseconds.
 	virtual void SetLimitIPConnectionFrequency(bool b)=0;
+	// Klei fork addition (target RakPeer vtable slot 52).
+	virtual RakPeerSocket* PreConnect( const char *host, unsigned short remotePort, EOS_ProductUserIdDetails *productUserId )=0;
 
 	// --------------------------------------------------------------------------------------------Pinging Functions - Functions dealing with the automatic ping mechanism--------------------------------------------------------------------------------------------
 	/// Send a ping to the specified connected system.
@@ -329,7 +355,8 @@ public:
 	/// \param[in] onlyReplyOnAcceptingConnections Only request a reply if the remote system is accepting connections
 	/// \param[in] connectionSocketIndex Index into the array of socket descriptors passed to socketDescriptors in RakPeer::Startup() to send on.
 	/// \return true on success, false on failure (unknown hostname)
-	virtual bool Ping( const char* host, unsigned short remotePort, bool onlyReplyOnAcceptingConnections, unsigned connectionSocketIndex=0 )=0;
+	virtual bool Ping( const char* host, unsigned short remotePort, bool b1, bool b2, std::string stringData, unsigned connectionSocketIndex=0 )=0;
+	virtual bool Ping( const char* host, unsigned short remotePort, unsigned short vPort, bool b1, bool b2, std::string stringData, unsigned connectionSocketIndex=0 )=0;
 
 	/// Returns the average of all ping times read for the specific system or -1 if none read yet
 	/// \param[in] systemAddress Which system we are referring to
@@ -523,13 +550,14 @@ public:
 	/// \note This sends a query to the thread and blocks on the return value for up to one second. In practice it should only take a millisecond or so.
 	/// \param[in] target Which system
 	/// \return A smart pointer object containing the socket information about the socket. Be sure to check IsNull() which is returned if the update thread is unresponsive, shutting down, or if this system is not connected
-	virtual RakNetSocket2* GetSocket( const SystemAddress target )=0;
+	virtual RakPeerSocket* GetSocket( const SystemAddress target )=0;
+	virtual RakPeerSocket* GetSocket( const unsigned int index )=0;
 
 	/// Get all sockets in use
 	/// \note This sends a query to the thread and blocks on the return value for up to one second. In practice it should only take a millisecond or so.
 	/// \param[out] sockets List of RakNetSocket2 structures in use. Sockets will not be closed until \a sockets goes out of scope
-	virtual void GetSockets( DataStructures::List<RakNetSocket2* > &sockets )=0;
-	virtual void ReleaseSockets( DataStructures::List<RakNetSocket2* > &sockets )=0;
+	virtual void GetSockets( DataStructures::List<RakPeerSocket* > &sockets )=0;
+	virtual void ReleaseSockets( DataStructures::List<RakPeerSocket* > &sockets )=0;
 
 	virtual void WriteOutOfBandHeader(RakNet::BitStream *bitStream)=0;
 
@@ -589,6 +617,10 @@ public:
 
 	/// \Returns how many messages are waiting when you call Receive()
 	virtual unsigned int GetReceiveBufferSize(void)=0;
+
+	// Klei fork additions (target RakPeer vtable slots 102..103, before RunUpdateCycle).
+	virtual void SetSteamSocketInterface( ISteamNetworkingSockets *iface )=0;
+	virtual ISteamNetworkingSockets *GetSteamSocketInterface( void )=0;
 
 	// --------------------------------------------------------------------------------------------EVERYTHING AFTER THIS COMMENT IS FOR INTERNAL USE ONLY--------------------------------------------------------------------------------------------
 	

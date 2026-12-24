@@ -43,7 +43,7 @@ void NatTypeDetectionClient::DetectNATType(SystemAddress _serverAddress)
 
 	if (c2==0)
 	{
-		DataStructures::List<RakNetSocket2* > sockets;
+		DataStructures::List<RakPeerSocket* > sockets;
 		rakPeerInterface->GetSockets(sockets);
 		//SystemAddress sockAddr;
 		//SocketLayer::GetSystemAddress(sockets[0], &sockAddr);
@@ -52,7 +52,7 @@ void NatTypeDetectionClient::DetectNATType(SystemAddress _serverAddress)
 		sockets[0]->GetBoundAddress().ToString(false,str);
 		c2=CreateNonblockingBoundSocket(str
 #ifdef __native_client__
-			, sockets[0]->chromeInstance
+			, GetRakSocket(sockets[0])->chromeInstance
 #endif
 			,this
 			);
@@ -185,7 +185,7 @@ void NatTypeDetectionClient::OnTestPortRestricted(Packet *packet)
 	unsigned short s3p4Port;
 	bsIn.Read(s3p4Port);
 
-	DataStructures::List<RakNetSocket2* > sockets;
+	DataStructures::List<RakPeerSocket* > sockets;
 	rakPeerInterface->GetSockets(sockets);
 	SystemAddress s3p4Addr = sockets[0]->GetBoundAddress();
 	s3p4Addr.FromStringExplicitPort(s3p4StrAddress.C_String(), s3p4Port);

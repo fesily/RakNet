@@ -22,6 +22,10 @@
 #include "FileOperations.h"
 #include "IncrementalReadInterface.h"
 
+class cNetworkManager;
+class cGame;
+cGame *GetGameForThisNetworkManager(cNetworkManager *) __attribute__((weak));
+
 using namespace RakNet;
 
 #ifdef _MSC_VER
@@ -78,6 +82,9 @@ STATIC_FACTORY_DEFINITIONS(DirectoryDeltaTransfer,DirectoryDeltaTransfer);
 
 DirectoryDeltaTransfer::DirectoryDeltaTransfer()
 {
+#if defined(ANDROID)
+	networkManager=0;
+#endif
 	applicationDirectory[0]=0;
 	fileListTransfer=0;
 	availableUploads = RakNet::OP_NEW<FileList>( _FILE_AND_LINE_ );
@@ -134,7 +141,12 @@ void DirectoryDeltaTransfer::SetUploadSendParameters(PacketPriority _priority, c
 }
 void DirectoryDeltaTransfer::AddUploadsFromSubdirectory(const char *subdir)
 {
+#if defined(ANDROID)
+	cGame *game = GetGameForThisNetworkManager(networkManager);
+	availableUploads->AddFilesFromDirectory(game, applicationDirectory, subdir, true, false, true, FileListNodeContext(0,0,0,0));
+#else
 	availableUploads->AddFilesFromDirectory(applicationDirectory, subdir, true, false, true, FileListNodeContext(0,0,0,0));
+#endif
 }
 unsigned short DirectoryDeltaTransfer::DownloadFromSubdirectory(FileList &localFiles, const char *subdir, const char *outputSubdir, bool prependAppDirToOutputSubdir, SystemAddress host, FileListTransferCBInterface *onFileCallback, PacketPriority _priority, char _orderingChannel, FileListProgress *cb)
 {
@@ -182,12 +194,20 @@ unsigned short DirectoryDeltaTransfer::DownloadFromSubdirectory(const char *subd
 {
 	FileList localFiles;
 	// Get a hash of all the files that we already have (if any)
+#if defined(ANDROID)
+	localFiles.AddFilesFromDirectory(GetGameForThisNetworkManager(networkManager), prependAppDirToOutputSubdir ? applicationDirectory : 0, outputSubdir, true, false, true, FileListNodeContext(0,0,0,0));
+#else
 	localFiles.AddFilesFromDirectory(prependAppDirToOutputSubdir ? applicationDirectory : 0, outputSubdir, true, false, true, FileListNodeContext(0,0,0,0));
+#endif
 	return DownloadFromSubdirectory(localFiles, subdir, outputSubdir, prependAppDirToOutputSubdir, host, onFileCallback, _priority, _orderingChannel, cb);
 }
 void DirectoryDeltaTransfer::GenerateHashes(FileList &localFiles, const char *outputSubdir, bool prependAppDirToOutputSubdir)
 {
+#if defined(ANDROID)
+	localFiles.AddFilesFromDirectory(GetGameForThisNetworkManager(networkManager), prependAppDirToOutputSubdir ? applicationDirectory : 0, outputSubdir, true, false, true, FileListNodeContext(0,0,0,0));
+#else
 	localFiles.AddFilesFromDirectory(prependAppDirToOutputSubdir ? applicationDirectory : 0, outputSubdir, true, false, true, FileListNodeContext(0,0,0,0));
+#endif
 }
 void DirectoryDeltaTransfer::ClearUploads(void)
 {

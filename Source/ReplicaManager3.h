@@ -235,6 +235,14 @@ public:
 	/// \param[in] intervalMS How frequently to autoserialize all objects. This controls the maximum number of game object updates per second.
 	void SetAutoSerializeInterval(RakNet::Time intervalMS);
 
+	void SetBucketCount(unsigned short bucketCount);
+
+	/// Klei fork frame-throttling setters/evaluator (KLEI_DELTA.md §1.6/§5).
+	/// Bodies are transcribed from the target disassembly; see ReplicaManager3.cpp.
+	void SetFrameDeserializeInterval(RakNet::Time intervalMS);
+	void SetNetworkTickStartTime(RakNet::Time time);
+	bool ShouldContinueProcessingPackets(unsigned char param0x5a);
+
 	/// \brief Return the connections that we think have an instance of the specified Replica3 instance
 	/// \details This can be wrong, for example if that system locally deleted the outside the scope of ReplicaManager3, if QueryRemoteConstruction() returned false, or if DeserializeConstruction() returned false.
 	/// \param[in] replica The replica to check against.
@@ -282,14 +290,14 @@ public:
 	/// Usually you won't need this, but use Replica3::BroadcastDestruction() instead.
 	/// The objects are unaffected locally
 	/// \param[in] replicaList List of Replica3 objects to tell other systems to destroy.
-	/// \param[in] exclusionAddress Which system to not send to. UNASSIGNED_SYSTEM_ADDRESS to send to all.
+	/// \param[in] exclusionAddress GUID of the connection to exclude. Use UNASSIGNED_RAKNET_GUID for a local broadcast.
 	/// \param[in] worldId Used for multiple worlds. World 0 is created automatically by default. See AddWorld()
-	void BroadcastDestructionList(DataStructures::List<Replica3*> &replicaListSource, const SystemAddress &exclusionAddress, WorldId worldId=0);
+	void BroadcastDestructionList(DataStructures::List<Replica3*> &replicaListSource, const RakNet::RakNetGUID &exclusionAddress, WorldId worldId=0);
 
 	/// \internal
 	/// \details Tell other systems that have this replica to destroy this replica.<BR>
 	/// You shouldn't need to call this, as it happens in the Replica3 destructor
-	void BroadcastDestruction(Replica3 *replica, const SystemAddress &exclusionAddress);
+	void BroadcastDestruction(Replica3 *replica, const RakNet::RakNetGUID &exclusionAddress);
 
 	/// \internal
 	/// \details Frees internal lists.<BR>
@@ -301,7 +309,7 @@ public:
 	PRO GetDefaultSendParameters(void) const;
 
 	/// Call interfaces, send data
-	virtual void Update(void);
+	virtual void Update(void)=0;
 
 	/// \internal
 	struct RM3World
@@ -321,8 +329,11 @@ protected:
 	virtual void OnRakPeerShutdown(void);
 	virtual void OnDetach(void);
 
-	PluginReceiveResult OnConstruction(Packet *packet, unsigned char *packetData, int packetDataLength, RakNetGUID senderGuid, unsigned char packetDataOffset, WorldId worldId);
+	PluginReceiveResult OnConstruction(RakNet::BitStream &inBitstream, Connection_RM3 *connection, RM3World *world);
+	PluginReceiveResult OnFramePacket(Packet *packet, unsigned char *packetData, int packetDataLength, RakNetGUID senderGuid, unsigned char packetDataOffset, WorldId worldId, RakNet::Time timestamp, bool hasConstruction);
 	PluginReceiveResult OnSerialize(Packet *packet, unsigned char *packetData, int packetDataLength, RakNetGUID senderGuid, RakNet::Time timestamp, unsigned char packetDataOffset, WorldId worldId);
+	PluginReceiveResult OnDestruction(Packet *packet, unsigned char *packetData, int packetDataLength, RakNetGUID senderGuid, unsigned char packetDataOffset, WorldId worldId);
+	PluginReceiveResult OnSerialize(RakNet::BitStream &inBitstream, Connection_RM3 *sourceConnection, RM3World *world, RakNet::Time timestamp);
 	PluginReceiveResult OnDownloadStarted(Packet *packet, unsigned char *packetData, int packetDataLength, RakNetGUID senderGuid, unsigned char packetDataOffset, WorldId worldId);
 	PluginReceiveResult OnDownloadComplete(Packet *packet, unsigned char *packetData, int packetDataLength, RakNetGUID senderGuid, unsigned char packetDataOffset, WorldId worldId);
 
@@ -332,6 +343,24 @@ protected:
 	unsigned int ReferenceInternal(RakNet::Replica3 *replica3, WorldId worldId);
 
 	PRO defaultSendParameters;
+	// Prefix block observed in the macOS x86_64 DST target (r765779) between
+	// defaultSendParameters and autoSerializeInterval: +0x28 byte,
+	// +0x30/+0x38/+0x40/+0x48/+0x50 qwords, +0x58/+0x59/+0x5a bytes; the gaps
+	// 0x29..0x2f and 0x5b..0x5f are natural alignment padding, not reserved bytes.
+	// Widths and offsets come from target-side access evidence
+	// (docs/raknet/evidence/target/rm3-prefix), not from a size delta. Names are
+	// placeholders: the evaluator at 0x1003f9384 reads/writes every slot but its
+	// full semantics are not recovered. The origin of the block (upstream version,
+	// build configuration, vendor change) is not attributed; see A7.
+	uint8_t auxFlag0x28;
+	uint64_t auxQword0x30;
+	uint64_t auxQword0x38;
+	uint64_t auxQword0x40;
+	uint64_t auxQword0x48;
+	uint64_t auxQword0x50;
+	uint8_t auxByte0x58;
+	uint8_t auxByte0x59;
+	uint8_t auxByte0x5a;
 	RakNet::Time autoSerializeInterval;
 	RakNet::Time lastAutoSerializeOccurance;
 	bool autoCreateConnections, autoDestroyConnections;
@@ -348,13 +377,23 @@ protected:
 	friend class Connection_RM3;
 };
 
-static const int RM3_NUM_OUTPUT_BITSTREAM_CHANNELS=16;
+// Klei fork: the shipped builds use ONE output bitstream channel, not upstream's 16.
+// Evidence (Android 2.3.1, the only build with a full symbol table):
+//   LastSerializationResult::AllocBS allocates exactly 0x128 bytes = BitStream(0x120)
+//   + one indicesToSend byte, padded; 16 channels would need 0x1210.
+//   Replica3 therefore measures 0x190, which is where the engine's Replica3
+//   subclasses start writing their own fields.
+// The desktop builds agree: LastSerializationResultBS is 280 = BitStream(276) + 4 in
+// the i386 recovery. See KLEI_DELTA.md §1.
+static const int RM3_NUM_OUTPUT_BITSTREAM_CHANNELS=1;
 
 /// \ingroup REPLICA_MANAGER_GROUP3
 struct LastSerializationResultBS
 {
 	RakNet::BitStream bitStream[RM3_NUM_OUTPUT_BITSTREAM_CHANNELS];
 	bool indicesToSend[RM3_NUM_OUTPUT_BITSTREAM_CHANNELS];
+	/// Out-of-line so the module exports the same symbol as the target.
+	~LastSerializationResultBS();
 };
 
 /// Represents the serialized data for an object the last time it was sent. Used by Connection_RM3::OnAutoserializeInterval() and Connection_RM3::SendSerializeIfChanged()
@@ -458,6 +497,17 @@ public:
 	/// \param[out] objectsTheyDoHave Destination list. Returned in sorted ascending order, sorted on the value of the Replica3 pointer.
 	virtual void GetConstructedReplicas(DataStructures::List<Replica3*> &objectsTheyDoHave);
 
+	/// \internal Klei RM3 message header (B6/RM3-CONV candidate; B7/A rework wording).
+	/// \details Both named references (i386 r181048, Android 2.3.1) support the
+	/// parameter list and cv (`BitStream&, unsigned char, unsigned char) const`;
+	/// `void` is a SUPPORTED candidate return type, not a proven one: the exported
+	/// mangled names carry no return type and the Android recovered header uses
+	/// `__ret` (types_android.hpp:1321). The declaration sits directly after
+	/// GetConstructedReplicas.  r765779 slot 4 (base AP 0x100607b50 physical word 6,
+	/// derived AP 0x1005fd900 physical word 6) is 0x1003fb74a.  The definition writes
+	/// the message id as eight bits and does not read the world id.
+	virtual void SerializeMessageHeader(RakNet::BitStream &bitStream, unsigned char messageId, unsigned char worldId) const;
+
 	/// Returns true if we think this remote connection has this replica constructed
 	/// \param[in] replica3 Which replica we are querying
 	/// \return True if constructed, false othewise
@@ -516,14 +566,14 @@ public:
 	/// If you return true from QueryGroupDownloadMessages(), then these messages will be returned all in one tick, returned only when the download is complete
 	/// \note ID_REPLICA_MANAGER_DOWNLOAD_STARTED calls the callback DeserializeOnDownloadStarted()
 	/// \note ID_REPLICA_MANAGER_DOWNLOAD_COMPLETE calls the callback DeserializeOnDownloadComplete()
-	virtual bool QueryGroupDownloadMessages(void) const {return false;}
+	virtual bool QueryGroupDownloadMessages(void) const;
 
 	/// \brief Queries how to get the list of objects that exist on remote systems
 	/// \details The default of calling QueryConstruction for every known object is easy to use, but not efficient, especially for large worlds where many objects are outside of the player's circle of influence.<BR>
 	/// QueryDestruction is also not necessarily useful or efficient, as object destruction tends to happen in known cases, and can be accomplished by calling Replica3::BroadcastDestruction()
 	/// QueryConstructionMode() allows you to specify more efficient algorithms than the default when overriden.
 	/// \return How to get the list of objects that exist on the remote system. You should always return the same value for a given connection
-	virtual ConstructionMode QueryConstructionMode(void) const {return QUERY_REPLICA_FOR_CONSTRUCTION_AND_DESTRUCTION;}
+	virtual ConstructionMode QueryConstructionMode(void) const;
 
 	/// \brief Callback used when QueryConstructionMode() returns QUERY_CONNECTION_FOR_REPLICA_LIST
 	/// \details This advantage of this callback is if that there are many objects that a particular connection does not have, then we do not have to iterate through those
@@ -561,7 +611,7 @@ public:
 	/// \param[in] rakPeer Instance of RakPeerInterface to send on
 	/// \param[in] worldId Which world, see ReplicaManager3::AddWorld()
 	/// \param[in] curTime The current time
-	virtual SendSerializeIfChangedResult SendSerialize(RakNet::Replica3 *replica, bool indicesToSend[RM3_NUM_OUTPUT_BITSTREAM_CHANNELS], RakNet::BitStream serializationData[RM3_NUM_OUTPUT_BITSTREAM_CHANNELS], RakNet::Time timestamp, PRO sendParameters[RM3_NUM_OUTPUT_BITSTREAM_CHANNELS], RakNet::RakPeerInterface *rakPeer, unsigned char worldId, RakNet::Time curTime);
+	virtual SendSerializeIfChangedResult SendSerialize(RakNet::Replica3 *replica, bool indicesToSend[RM3_NUM_OUTPUT_BITSTREAM_CHANNELS], RakNet::BitStream serializationData[RM3_NUM_OUTPUT_BITSTREAM_CHANNELS], RakNet::Time timestamp, PRO sendParameters[RM3_NUM_OUTPUT_BITSTREAM_CHANNELS], RakNet::RakPeerInterface *rakPeer, unsigned char worldId, ReplicaManager3 *replicaManager, RakNet::Time curTime);
 
 	/// \internal
 	/// \details Calls Connection_RM3::SendSerialize() if Replica3::Serialize() returns a different result than what is contained in \a lastSerializationResult.<BR>
@@ -581,13 +631,35 @@ public:
 	/// \param[in] rakPeer Instance of RakPeerInterface to send on
 	/// \param[in] worldId Which world, see ReplicaManager3::AddWorld()
 	/// \param[in] replicaManager3 ReplicaManager3 instance
-	virtual void SendConstruction(DataStructures::List<Replica3*> &newObjects, DataStructures::List<Replica3*> &deletedObjects, PRO sendParameters, RakNet::RakPeerInterface *rakPeer, unsigned char worldId, ReplicaManager3 *replicaManager3);
+	virtual void SendConstruction(DataStructures::List<Replica3*> &newObjects, DataStructures::List<Replica3*> &deletedObjects, PRO sendParameters, RakNet::RakPeerInterface *rakPeer, unsigned char worldId, ReplicaManager3 *replicaManager3, RakNet::Time curTime);
+
+	/// \internal Klei RM3 frame-loop helpers -- DECLARATION ONLY.
+	/// \details Candidate from FUNCTION-BATCHES/RM3-BC-REVIEW/REPORT.md rows A02-A04.
+	/// Non-virtual on all three images: absent from the i386 r181048, Android 2.3.1
+	/// and r765779 Connection_RM3 vtables; the live callers are the game-derived
+	/// cNetworkReplicaManager::Update/Tick, not ReplicaManager3::Update.
+	/// The parameter lists below are the double-reference Itanium mangled names
+	/// verbatim (PRO const&, RakPeerInterface*, unsigned char).  The mangled name
+	/// carries no return type; void comes from the separate call-site/usage
+	/// evidence in the same report, not from the mangled name.
+	/// TODO(RM3-FRAME): no function body is proposed.  The target bodies
+	/// (0x1003fb63e / 0x1003fb444 / 0x1003fb53e) send through the target
+	/// Connection_RM3 virtual slot 4 and read target-only fields (+0x9, +0x1b8,
+	/// +0x98, +0x20).  Neither that slot-4 method nor those fields exist in this
+	/// 4.081 tree, so a body here would invent behaviour.  Implementing them
+	/// requires the target Connection_RM3 layout/method recovery first.
+	/// CheckSendFrameStarted is deliberately NOT declared here: RM3-BC-REVIEW row
+	/// A01 keeps it on HOLD (dead on all three images).
+	void CheckSendFrameStarted(RakNet::PRO const& sendParameters, RakNet::RakPeerInterface* rakPeer, unsigned char worldId, bool flag);
+	void CheckSendFrameComplete(RakNet::PRO const& sendParameters, RakNet::RakPeerInterface* rakPeer, unsigned char worldId); // TODO(RM3-FRAME): declaration only, body pending target layout recovery
+	void CheckSendInitialDownloadStarted(RakNet::PRO const& sendParameters, RakNet::RakPeerInterface* rakPeer, unsigned char worldId); // TODO(RM3-FRAME): declaration only, body pending target layout recovery
+	void CheckSendInitialDownloadComplete(RakNet::PRO const& sendParameters, RakNet::RakPeerInterface* rakPeer, unsigned char worldId); // TODO(RM3-FRAME): declaration only, body pending target layout recovery
 
 	/// \internal
 	void SendValidation(RakNet::RakPeerInterface *rakPeer, WorldId worldId);
 
 	/// \internal
-	void AutoConstructByQuery(ReplicaManager3 *replicaManager3, WorldId worldId);
+	void AutoConstructByQuery(ReplicaManager3 *replicaManager3, WorldId worldId, RakNet::Time curTime);
 
 
 	// Internal - does the other system have this connection too? Validated means we can now use it
@@ -684,19 +756,19 @@ protected:
 	// Working lists
 	DataStructures::List<Replica3*> constructedReplicasCulled, destroyedReplicasCulled;
 
-	// This is used if QueryGroupDownloadMessages() returns true when ID_REPLICA_MANAGER_DOWNLOAD_STARTED arrives
-	// Packets will be gathered and not returned until ID_REPLICA_MANAGER_DOWNLOAD_COMPLETE arrives
-	bool groupConstructionAndSerialize;
-	DataStructures::Queue<Packet*> downloadGroup;
-
-	// Stores if we got download complete for this connection
+	// Klei fork (KLEI_DELTA.md §1.3/§1.5 + arm64 types_android.hpp:1304): the
+	// three group-download fields (0x18) are gone; the target instead carries
+	// gotDownloadComplete@+0x98, two BitStreams at +0xa0 and +0x1c0, and an
+	// 8-byte (pointer-size) tail member at +0x2e0 (sizeof 0x2e8; verified by
+	// target ctor BitStream calls at 0x9578e0/0x9578e8).
 	bool gotDownloadComplete;
+	RakNet::BitStream bitStream1;
+	RakNet::BitStream bitStream2;
+	uintptr_t unknownTail0x2e0;
 
 	friend class ReplicaManager3;
 private:
 	Connection_RM3() {};
-
-	ConstructionMode constructionMode;
 };
 
 /// \brief Return codes for Connection_RM3::GetConstructionState() and Replica3::QueryConstruction()
@@ -918,17 +990,9 @@ public:
 	/// Used if you return RM3CS_ALREADY_EXISTS_REMOTELY from QueryConstruction
 	virtual void DeserializeConstructionExisting(RakNet::BitStream *constructionBitstream, RakNet::Connection_RM3 *sourceConnection) {(void) constructionBitstream; (void) sourceConnection;};
 
-	/// \brief Write extra data to send with the object deletion event, if desired
-	/// \details Replica3::SerializeDestruction() will be called to write any object destruction specific data you want to send with this event.
-	/// \a destructionBitstream can be read in DeserializeDestruction()
-	/// \param[out] destructionBitstream Bitstream for you to write to
-	/// \param[in] destinationConnection System that will receive this network message.
-	virtual void SerializeDestruction(RakNet::BitStream *destructionBitstream, RakNet::Connection_RM3 *destinationConnection)=0;
-
-	/// \brief Read data written by Replica3::SerializeDestruction() 
-	/// \details Return true to delete the object. BroadcastDestruction() will be called automatically, followed by ReplicaManager3::Dereference.<BR>
-	/// Return false to not delete it. If you delete it at a later point, you are responsible for calling BroadcastDestruction() yourself.
-	virtual bool DeserializeDestruction(RakNet::BitStream *destructionBitstream, RakNet::Connection_RM3 *sourceConnection)=0;
+	// Klei fork (KLEI_DELTA.md §1.3/§1.5): SerializeDestruction/DeserializeDestruction
+	// are removed from the base Replica3 vtable (39 slots, target
+	// _ZTVN6RakNet8Replica3E); engine subclasses declare their own appended virtuals.
 
 	/// \brief The system is asking what to do with this replica when the connection is dropped
 	/// \details Return QueryActionOnPopConnection_Client, QueryActionOnPopConnection_Server, or QueryActionOnPopConnection_PeerToPeer
@@ -956,9 +1020,9 @@ public:
 	/// \return True to allow calling Replica3::Serialize() for this connection, false to not call.
 	virtual RakNet::RM3QuerySerializationResult QuerySerialization(RakNet::Connection_RM3 *destinationConnection)=0;
 
-	/// \brief Called for each replica owned by the user, once per Serialization tick, before Serialize() is called.
-	/// If you want to do some kind of operation on the Replica objects that you own, just before Serialization(), then overload this function
-	virtual void OnUserReplicaPreSerializeTick(void) {}
+	/// \brief Klei fork: called for each replica owned by the user, once per
+	/// Serialization tick, after Serialize() (slot 21 in the target vtable).
+	virtual void OnUserReplicaPostSerializeTick(void);
 
 	/// \brief Serialize our class to a bitstream
 	/// \details User should implement this function to write the contents of this class to SerializationParamters::serializationBitstream.<BR>
@@ -981,24 +1045,9 @@ public:
 	/// \param[in] sourceConnection Which system sent to us
 	virtual void Deserialize(RakNet::DeserializeParameters *deserializeParameters)=0;
 
-	/// \brief Called after SerializeConstruction completes for all objects in a given update tick.<BR>
-	/// Writes to PostDeserializeConstruction(), which is called after all objects are created for a given Construction tick().
-	/// Override to send data to PostDeserializeConstruction(), such as the NetworkID of other objects to resolve pointers to
-	virtual void PostSerializeConstruction(RakNet::BitStream *constructionBitstream, RakNet::Connection_RM3 *destinationConnection) {(void) constructionBitstream; (void) destinationConnection;}
-
-	/// Called after DeserializeConstruction completes for all objects in a given update tick.<BR>
-	/// This is used to resolve dependency chains, where two objects would refer to each other in DeserializeConstruction, yet one had not been constructed yet
-	/// In PostDeserializeConstruction(), you know that all objects have already been created, so can resolve NetworkIDs to pointers safely.
-	/// You can also use it to trigger some sort of event when you know the object has completed deserialization.
-	/// \param[in] constructionBitstream BitStream written in PostSerializeConstruction()
-	/// \param[in] sourceConnection System that sent us this network message.
-	virtual void PostDeserializeConstruction(RakNet::BitStream *constructionBitstream, RakNet::Connection_RM3 *sourceConnection) {(void) constructionBitstream; (void) sourceConnection;}
-
-	/// Same as PostSerializeConstruction(), but for objects that returned RM3CS_ALREADY_EXISTS_REMOTELY from QueryConstruction
-	virtual void PostSerializeConstructionExisting(RakNet::BitStream *constructionBitstream, RakNet::Connection_RM3 *destinationConnection) {(void) constructionBitstream; (void) destinationConnection;}
-
-	/// Same as PostDeserializeConstruction(), but for objects that returned RM3CS_ALREADY_EXISTS_REMOTELY from QueryConstruction
-	virtual void PostDeserializeConstructionExisting(RakNet::BitStream *constructionBitstream, RakNet::Connection_RM3 *sourceConnection) {(void) constructionBitstream; (void) sourceConnection;}
+	// Klei fork: the four Post{Serialize,Deserialize}Construction* hooks are
+	// removed from the base vtable (not present in any shipped build's
+	// Replica3 vtable; KLEI_DELTA.md §1.5).
 
 	/// Called after DeserializeDestruction completes for the object successfully, but obviously before the object is deleted.<BR>
 	/// Override to trigger some sort of event when you know the object has completed destruction.
@@ -1089,6 +1138,9 @@ public:
 	bool forceSendUntilNextUpdate;
 	LastSerializationResult *lsr;
 	uint32_t referenceIndex;
+	// Target Replica3 ctor 0x959180 stores zero at +0x18c (after referenceIndex);
+	// required for sizeof(Replica3)=0x190 and engine subclass field offsets.
+	bool unknownByte0x18C;
 };
 
 /// \brief Use Replica3 through composition instead of inheritance by containing an instance of this templated class
@@ -1112,20 +1164,15 @@ public:
 	virtual bool DeserializeConstruction(RakNet::BitStream *constructionBitstream, RakNet::Connection_RM3 *sourceConnection) {return r3CompositeOwner->DeserializeConstruction(constructionBitstream, sourceConnection);}
 	virtual void SerializeConstructionExisting(RakNet::BitStream *constructionBitstream, RakNet::Connection_RM3 *destinationConnection) {r3CompositeOwner->SerializeConstructionExisting(constructionBitstream, destinationConnection);}
 	virtual void DeserializeConstructionExisting(RakNet::BitStream *constructionBitstream, RakNet::Connection_RM3 *sourceConnection) {r3CompositeOwner->DeserializeConstructionExisting(constructionBitstream, sourceConnection);}
-	virtual void SerializeDestruction(RakNet::BitStream *destructionBitstream, RakNet::Connection_RM3 *destinationConnection) {r3CompositeOwner->SerializeDestruction(destructionBitstream, destinationConnection);}
-	virtual bool DeserializeDestruction(RakNet::BitStream *destructionBitstream, RakNet::Connection_RM3 *sourceConnection) {return r3CompositeOwner->DeserializeDestruction(destructionBitstream, sourceConnection);}
+
 	virtual RakNet::RM3ActionOnPopConnection QueryActionOnPopConnection(RakNet::Connection_RM3 *droppedConnection) const {return r3CompositeOwner->QueryActionOnPopConnection(droppedConnection);}
 	virtual void OnPoppedConnection(RakNet::Connection_RM3 *droppedConnection) {r3CompositeOwner->OnPoppedConnection(droppedConnection);}
 	virtual void DeallocReplica(RakNet::Connection_RM3 *sourceConnection) {r3CompositeOwner->DeallocReplica(sourceConnection);}
 	virtual RakNet::RM3QuerySerializationResult QuerySerialization(RakNet::Connection_RM3 *destinationConnection) {return r3CompositeOwner->QuerySerialization(destinationConnection);}
-	virtual void OnUserReplicaPreSerializeTick(void) {r3CompositeOwner->OnUserReplicaPreSerializeTick();}
+	virtual void OnUserReplicaPostSerializeTick(void) {r3CompositeOwner->OnUserReplicaPostSerializeTick();}
 	virtual RakNet::RM3SerializationResult Serialize(RakNet::SerializeParameters *serializeParameters) {return r3CompositeOwner->Serialize(serializeParameters);}
 	virtual void OnSerializeTransmission(RakNet::BitStream *bitStream, RakNet::Connection_RM3 *destinationConnection, RakNet::BitSize_t bitsPerChannel[RakNet::RM3_NUM_OUTPUT_BITSTREAM_CHANNELS], RakNet::Time curTime) {r3CompositeOwner->OnSerializeTransmission(bitStream, destinationConnection, bitsPerChannel, curTime);}
 	virtual void Deserialize(RakNet::DeserializeParameters *deserializeParameters) {r3CompositeOwner->Deserialize(deserializeParameters);}
-	virtual void PostSerializeConstruction(RakNet::BitStream *constructionBitstream, RakNet::Connection_RM3 *destinationConnection) {r3CompositeOwner->PostSerializeConstruction(constructionBitstream, destinationConnection);}
-	virtual void PostDeserializeConstruction(RakNet::BitStream *constructionBitstream, RakNet::Connection_RM3 *sourceConnection) {r3CompositeOwner->PostDeserializeConstruction(constructionBitstream, sourceConnection);}
-	virtual void PostSerializeConstructionExisting(RakNet::BitStream *constructionBitstream, RakNet::Connection_RM3 *destinationConnection) {r3CompositeOwner->PostSerializeConstructionExisting(constructionBitstream, destinationConnection);}
-	virtual void PostDeserializeConstructionExisting(RakNet::BitStream *constructionBitstream, RakNet::Connection_RM3 *sourceConnection) {r3CompositeOwner->PostDeserializeConstructionExisting(constructionBitstream, sourceConnection);}
 	virtual void PreDestruction(RakNet::Connection_RM3 *sourceConnection) {r3CompositeOwner->PreDestruction(sourceConnection);}
 };
 

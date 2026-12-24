@@ -24,7 +24,7 @@ void RNS2_Berkley::SetSocketOptions(void)
 {
 	int r;
 	// This doubles the max throughput rate
-	int sock_opt=1024*256;
+	int sock_opt=1024*512;
 	r = setsockopt__( rns2Socket, SOL_SOCKET, SO_RCVBUF, ( char * ) & sock_opt, sizeof ( sock_opt ) );
 	RakAssert(r==0);
 
@@ -39,7 +39,7 @@ void RNS2_Berkley::SetSocketOptions(void)
 
 	// This doesn't make much difference: 10% maybe
 	// Not supported on console 2
-	sock_opt=1024*16;
+	sock_opt=1024*64;
 	r = setsockopt__( rns2Socket, SOL_SOCKET, SO_SNDBUF, ( char * ) & sock_opt, sizeof ( sock_opt ) );
 	RakAssert(r==0);
 
@@ -532,6 +532,9 @@ void RNS2_Berkley::RecvFromBlockingIPV4(RNS2RecvStruct *recvFromStruct)
 	{
 		
 		recvFromStruct->systemAddress.SetPortNetworkOrder( sa.sin_port );
+#if RAKNET_KLEI_SYSTEMADDRESS_VPORT
+		recvFromStruct->systemAddress.SetVPortNetworkOrder( 0 );
+#endif
 		recvFromStruct->systemAddress.address.addr4.sin_addr.s_addr=sa.sin_addr.s_addr;
 	}
 

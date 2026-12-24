@@ -25,6 +25,8 @@
 #include "FileListNodeContext.h"
 #include "RakString.h"
 
+class cGame;
+
 #ifdef _MSC_VER
 #pragma warning( push )
 #endif
@@ -37,6 +39,7 @@ namespace RakNet
 namespace RakNet
 {
 /// Forward declarations
+// (cGame is a global engine class; forward-declared above.)
 class RakPeerInterface;
 class FileList;
 
@@ -90,7 +93,7 @@ public:
 	}
 
 	/// Called for each file, when that file begins processing
-	virtual void OnFile(FileList *fileList, char *dir, char *fileName, unsigned int fileSize) {
+	virtual void OnFile(FileList *fileList, char *dir, const char *fileName, unsigned int fileSize) {
 		(void) fileList;
 		(void) dir;
 		(void) fileName;
@@ -168,6 +171,8 @@ public:
 	/// \param[in] recursive Whether or not to visit subdirectories
 	/// \param[in] context User defined byte to store with each file. Use for whatever you want.
 	void AddFilesFromDirectory(const char *applicationDirectory, const char *subDirectory, bool writeHash, bool writeData, bool recursive, FileListNodeContext context);
+	// Klei fork (Android 2.3.1): cGame* first parameter.
+	void AddFilesFromDirectory(cGame *game, const char *applicationDirectory, const char *subDirectory, bool writeHash, bool writeData, bool recursive, FileListNodeContext context);
 
 	/// Deallocate all memory
 	void Clear(void);

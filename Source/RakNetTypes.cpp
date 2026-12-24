@@ -91,7 +91,11 @@ SocketDescriptor::SocketDescriptor() {
 #else
 	blockingSocket=true;
 #endif
-	port=0; hostAddress[0]=0; remotePortRakNetWasStartedOn_PS3_PSP2=0; extraSocketOptions=0; socketFamily=AF_INET;}
+	port=0; hostAddress[0]=0; remotePortRakNetWasStartedOn_PS3_PSP2=0;
+#if defined(ANDROID)
+	isEncrypted=false;
+#endif
+	extraSocketOptions=0; unknownField0x3c=1; socketFamily=AF_INET;}
 SocketDescriptor::SocketDescriptor(unsigned short _port, const char *_hostAddress)
 {
 	#ifdef __native_client__
@@ -100,12 +104,16 @@ SocketDescriptor::SocketDescriptor(unsigned short _port, const char *_hostAddres
 		blockingSocket=true;
 	#endif
 	remotePortRakNetWasStartedOn_PS3_PSP2=0;
+#if defined(ANDROID)
+	isEncrypted=false;
+#endif
 	port=_port;
 	if (_hostAddress)
 		strcpy(hostAddress, _hostAddress);
 	else
 		hostAddress[0]=0;
 	extraSocketOptions=0;
+	unknownField0x3c=1;
 	socketFamily=AF_INET;
 }
 
@@ -119,8 +127,11 @@ SocketDescriptor::SocketDescriptor(unsigned short _port, const char *_hostAddres
 SystemAddress& SystemAddress::operator = ( const SystemAddress& input )
 {
 	memcpy(&address, &input.address, sizeof(address));
-	systemIndex = input.systemIndex;
+#if RAKNET_KLEI_SYSTEMADDRESS_VPORT
+	vPort = input.vPort;
+#endif
 	debugPort = input.debugPort;
+	systemIndex = input.systemIndex;
 	return *this;
 }
 bool SystemAddress::EqualsExcludingPort( const SystemAddress& right ) const
@@ -149,9 +160,39 @@ void SystemAddress::SetPortNetworkOrder(unsigned short s)
 	address.addr4.sin_port=s;
 	debugPort=ntohs(s);
 }
+#if RAKNET_KLEI_SYSTEMADDRESS_VPORT
+unsigned short SystemAddress::GetVPort(void) const
+{
+	return ntohs(vPort);
+}
+unsigned short SystemAddress::GetVPortNetworkOrder(void) const
+{
+	return vPort;
+}
+void SystemAddress::SetVPortHostOrder(unsigned short s)
+{
+	vPort=htons(s);
+}
+void SystemAddress::SetVPortNetworkOrder(unsigned short s)
+{
+	vPort=s;
+}
+#endif
+unsigned int SystemAddress::IPToHostOrderUint32(void) const
+{
+	return ntohl(address.addr4.sin_addr.s_addr);
+}
+unsigned int SystemAddress::IPToNetworkOrderUint32(void) const
+{
+	return address.addr4.sin_addr.s_addr;
+}
 bool SystemAddress::operator==( const SystemAddress& right ) const
 {
-	return address.addr4.sin_port == right.address.addr4.sin_port && EqualsExcludingPort(right);
+	return address.addr4.sin_port == right.address.addr4.sin_port
+#if RAKNET_KLEI_SYSTEMADDRESS_VPORT
+		&& vPort == right.vPort
+#endif
+		&& EqualsExcludingPort(right);
 }
 
 bool SystemAddress::operator!=( const SystemAddress& right ) const
@@ -381,18 +422,27 @@ SystemAddress::SystemAddress()
 	// used for operator ==
 	memset(&address,0,sizeof(address)); address.addr4.sin_family=AF_INET;
 	systemIndex=(SystemIndex)-1;
+#if RAKNET_KLEI_SYSTEMADDRESS_VPORT
+	vPort=0;
+#endif
 	debugPort=0;
 }
 SystemAddress::SystemAddress(const char *str)
 {
 	address.addr4.sin_family=AF_INET;
 	SetPortHostOrder(0);
+#if RAKNET_KLEI_SYSTEMADDRESS_VPORT
+	vPort=0;
+#endif
 	FromString(str);
 	systemIndex=(SystemIndex)-1;
 }
 SystemAddress::SystemAddress(const char *str, unsigned short port)
 {
 	address.addr4.sin_family=AF_INET;
+#if RAKNET_KLEI_SYSTEMADDRESS_VPORT
+	vPort=0;
+#endif
 	FromStringExplicitPort(str,port);
 	systemIndex=(SystemIndex)-1;
 }
@@ -580,6 +630,9 @@ bool SystemAddress::SetBinaryAddress(const char *str, char portDelineator)
 		{
 			address.addr4.sin_port=htons((unsigned short) atoi(portPart));
 			debugPort=ntohs(address.addr4.sin_port);
+#if RAKNET_KLEI_SYSTEMADDRESS_VPORT
+			vPort=0;
+#endif
 		}
 		//#endif
 	}
@@ -741,17 +794,23 @@ bool SystemAddress::FromStringExplicitPort(const char *str, unsigned short port,
 	}
 	address.addr4.sin_port=htons(port);
 	debugPort=ntohs(address.addr4.sin_port);
+#if RAKNET_KLEI_SYSTEMADDRESS_VPORT
+	vPort=0;
+#endif
 	return true;
 }
 void SystemAddress::CopyPort( const SystemAddress& right )
 {
 	address.addr4.sin_port=right.address.addr4.sin_port;
+#if RAKNET_KLEI_SYSTEMADDRESS_VPORT
+	vPort=right.vPort;
+#endif
 	debugPort=right.debugPort;
 }
 RakNetGUID::RakNetGUID()
 {
+	g = (uint64_t) -1;
 	systemIndex=(SystemIndex)-1;
-	*this=UNASSIGNED_RAKNET_GUID;
 }
 bool RakNetGUID::operator==( const RakNetGUID& right ) const
 {

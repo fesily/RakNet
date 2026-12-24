@@ -26,7 +26,7 @@ STATIC_FACTORY_DEFINITIONS(RPC4,RPC4);
 
 struct GlobalRegistration
 {
-	void ( *registerFunctionPointer ) ( RakNet::BitStream *userData, Packet *packet );
+	void ( *registerFunctionPointer ) ( RakNet::BitStream *userData, Packet *packet, cNetworkManager *networkManager );
 	void ( *registerBlockingFunctionPointer ) ( RakNet::BitStream *userData, RakNet::BitStream *returnData, Packet *packet );
 	char functionName[RPC4_GLOBAL_REGISTRATION_MAX_FUNCTION_NAME_LENGTH];
 	MessageID messageId;
@@ -35,7 +35,7 @@ struct GlobalRegistration
 static GlobalRegistration globalRegistrationBuffer[RPC4_GLOBAL_REGISTRATION_MAX_FUNCTIONS];
 static unsigned int globalRegistrationIndex=0;
 
-RPC4GlobalRegistration::RPC4GlobalRegistration(const char* uniqueID, void ( *functionPointer ) ( RakNet::BitStream *userData, Packet *packet ))
+RPC4GlobalRegistration::RPC4GlobalRegistration(const char* uniqueID, void ( *functionPointer ) ( RakNet::BitStream *userData, Packet *packet, cNetworkManager *networkManager ))
 {
 	RakAssert(globalRegistrationIndex!=RPC4_GLOBAL_REGISTRATION_MAX_FUNCTIONS);
 	unsigned int i;
@@ -49,7 +49,7 @@ RPC4GlobalRegistration::RPC4GlobalRegistration(const char* uniqueID, void ( *fun
 	globalRegistrationBuffer[globalRegistrationIndex].callPriority=0xFFFFFFFF;
 	globalRegistrationIndex++;
 }
-RPC4GlobalRegistration::RPC4GlobalRegistration(const char* uniqueID, void ( *functionPointer ) ( RakNet::BitStream *userData, Packet *packet ), int callPriority)
+RPC4GlobalRegistration::RPC4GlobalRegistration(const char* uniqueID, void ( *functionPointer ) ( RakNet::BitStream *userData, Packet *packet, cNetworkManager *networkManager ), int callPriority)
 {
 	RakAssert(globalRegistrationIndex!=RPC4_GLOBAL_REGISTRATION_MAX_FUNCTIONS);
 	unsigned int i;
@@ -146,7 +146,7 @@ RPC4::~RPC4()
 	}
 	localSlots.Clear(_FILE_AND_LINE_);
 }
-bool RPC4::RegisterFunction(const char* uniqueID, void ( *functionPointer ) ( RakNet::BitStream *userData, Packet *packet ))
+bool RPC4::RegisterFunction(const char* uniqueID, void ( *functionPointer ) ( RakNet::BitStream *userData, Packet *packet, cNetworkManager *networkManager ))
 {
 	DataStructures::HashIndex skhi = registeredNonblockingFunctions.GetIndexOf(uniqueID);
 	if (skhi.IsInvalid()==false)
@@ -155,7 +155,7 @@ bool RPC4::RegisterFunction(const char* uniqueID, void ( *functionPointer ) ( Ra
 	registeredNonblockingFunctions.Push(uniqueID,functionPointer,_FILE_AND_LINE_);
 	return true;
 }
-void RPC4::RegisterSlot(const char *sharedIdentifier, void ( *functionPointer ) ( RakNet::BitStream *userData, Packet *packet ), int callPriority)
+void RPC4::RegisterSlot(const char *sharedIdentifier, void ( *functionPointer ) ( RakNet::BitStream *userData, Packet *packet, cNetworkManager *networkManager ), int callPriority)
 {
 	LocalSlotObject lso(nextSlotRegistrationCount++, callPriority, functionPointer);
 	DataStructures::HashIndex idx = GetLocalSlotIndex(sharedIdentifier);
@@ -205,7 +205,7 @@ void RPC4::RegisterLocalCallback(const char* uniqueID, MessageID messageId)
 }
 bool RPC4::UnregisterFunction(const char* uniqueID)
 {
-	void ( *f ) ( RakNet::BitStream *, Packet * );
+	void ( *f ) ( RakNet::BitStream *, Packet *, cNetworkManager * );
 	return registeredNonblockingFunctions.Pop(f,uniqueID,_FILE_AND_LINE_);
 }
 bool RPC4::UnregisterBlockingFunction(const char* uniqueID)
@@ -407,7 +407,7 @@ bool RPC4::CallBlocking( const char* uniqueID, RakNet::BitStream * bitStream, Pa
 	returnData->ResetReadPointer();
 	return true;
 }
-void RPC4::Signal(const char *sharedIdentifier, RakNet::BitStream *bitStream, PacketPriority priority, PacketReliability reliability, char orderingChannel, const AddressOrGUID systemIdentifier, bool broadcast, bool invokeLocal)
+void RPC4::Signal(const char *sharedIdentifier, RakNet::BitStream *bitStream, PacketPriority priority, PacketReliability reliability, char orderingChannel, const AddressOrGUID systemIdentifier, bool broadcast, bool invokeLocal, cNetworkManager *networkManager)
 {
 	RakNet::BitStream out;
 	out.Write((MessageID) ID_RPC_PLUGIN);
@@ -451,14 +451,14 @@ void RPC4::Signal(const char *sharedIdentifier, RakNet::BitStream *bitStream, Pa
 		}
 
 		//TimeUS t3 = GetTimeUS();
-		InvokeSignal(functionIndex, bsptr, &p);
+		InvokeSignal(functionIndex, bsptr, &p, networkManager);
 		//TimeUS t4 = GetTimeUS();
 		//printf("b1: %I64d\n", t2-t1);
 		//printf("b2: %I64d\n", t3-t2);
 		//printf("b3: %I64d\n", t4-t3);
 	}
 }
-void RPC4::InvokeSignal(DataStructures::HashIndex functionIndex, RakNet::BitStream *serializedParameters, Packet *packet)
+void RPC4::InvokeSignal(DataStructures::HashIndex functionIndex, RakNet::BitStream *serializedParameters, Packet *packet, cNetworkManager *networkManager)
 {
 	if (functionIndex.IsInvalid())
 		return;
@@ -475,7 +475,7 @@ void RPC4::InvokeSignal(DataStructures::HashIndex functionIndex, RakNet::BitStre
 	{
 		//t2 = GetTimeUS();
 
-		localSlot->slotObjects[i].functionPointer(serializedParameters, packet);
+		localSlot->slotObjects[i].functionPointer(serializedParameters, packet, networkManager);
 
 		//t3 = GetTimeUS();
 
@@ -542,10 +542,10 @@ PluginReceiveResult RPC4::OnReceive(Packet *packet)
 					return RR_STOP_PROCESSING_AND_DEALLOCATE;
 				}
 
-				void ( *fp ) ( RakNet::BitStream *, Packet * );
+				void ( *fp ) ( RakNet::BitStream *, Packet *, cNetworkManager * );
 				fp = registeredNonblockingFunctions.ItemAtIndex(skhi);
 				bsIn.AlignReadToByteBoundary();
-				fp(&bsIn,packet);
+				fp(&bsIn,packet,networkManager);
 			}
 			else
 			{
@@ -584,7 +584,7 @@ PluginReceiveResult RPC4::OnReceive(Packet *packet)
 			RakNet::BitStream serializedParameters;
             bsIn.AlignReadToByteBoundary();
 			bsIn.Read(&serializedParameters);
-			InvokeSignal(functionIndex, &serializedParameters, packet);
+			InvokeSignal(functionIndex, &serializedParameters, packet, networkManager);
 		}
 		else
 		{
@@ -611,10 +611,10 @@ PluginReceiveResult RPC4::OnReceive(Packet *packet)
 			DataStructures::HashIndex skhi = registeredNonblockingFunctions.GetIndexOf(lc->functions[index2].C_String());
 			if (skhi.IsInvalid()==false)
 			{
-				void ( *fp ) ( RakNet::BitStream *, Packet * );
+				void ( *fp ) ( RakNet::BitStream *, Packet *, cNetworkManager * );
 				fp = registeredNonblockingFunctions.ItemAtIndex(skhi);
 				bsIn.AlignReadToByteBoundary();
-				fp(&bsIn,packet);
+				fp(&bsIn,packet,0);
 			}		
 		}
 	}

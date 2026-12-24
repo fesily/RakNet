@@ -36,11 +36,17 @@
 #include "SecureHandshake.h"
 #include "LocklessTypes.h"
 #include "DS_Queue.h"
+#include <string>
+
+class cGameBase;
+class cNetworkManager;
+class ISteamNetworkingSockets;
 
 namespace RakNet {
 /// Forward declarations
 class HuffmanEncodingTree;
 class PluginInterface2;
+class RakPeerSocket;
 
 // Sucks but this struct has to be outside the class.  Inside and DevCPP won't let you refer to the struct as RakPeer::RemoteSystemIndex while GCC
 // forces you to do RakPeer::RemoteSystemIndex
@@ -75,7 +81,7 @@ public:
 	/// \param[in] socketDescriptorCount The size of the \a socketDescriptors array.  Pass 1 if you are not sure what to pass.
 	/// \param[in] threadPriority Passed to the thread creation routine. Use THREAD_PRIORITY_NORMAL for Windows. For Linux based systems, you MUST pass something reasonable based on the thread priorities for your application.
 	/// \return RAKNET_STARTED on success, otherwise appropriate failure enumeration.
-	StartupResult Startup( unsigned int maxConnections, SocketDescriptor *socketDescriptors, unsigned socketDescriptorCount, int threadPriority=-99999 );
+	virtual StartupResult Startup( unsigned int maxConnections, SocketDescriptor *socketDescriptors, unsigned socketDescriptorCount, int threadPriority=-99999, bool bExtra=false );
 
 	/// If you accept connections, you must call this or else security will not be enabled for incoming connections.
 	/// This feature requires more round trips, bandwidth, and CPU time for the connection handshake
@@ -159,7 +165,8 @@ public:
 	/// \return CONNECTION_ATTEMPT_STARTED on successful initiation. Otherwise, an appropriate enumeration indicating failure.
 	/// \note CONNECTION_ATTEMPT_STARTED does not mean you are already connected!
 	/// \note It is possible to immediately get back ID_CONNECTION_ATTEMPT_FAILED if you exceed the maxConnections parameter passed to Startup(). This could happen if you call CloseConnection() with sendDisconnectionNotificaiton true, then immediately call Connect() before the connection has closed.
-	ConnectionAttemptResult Connect( const char* host, unsigned short remotePort, const char *passwordData, int passwordDataLength, PublicKey *publicKey=0, unsigned connectionSocketIndex=0, unsigned sendConnectionAttemptCount=6, unsigned timeBetweenSendConnectionAttemptsMS=1000, RakNet::TimeMS timeoutTime=0 );
+	virtual ConnectionAttemptResult Connect( const char* host, unsigned short remotePort, const char *passwordData, int passwordDataLength, PublicKey *publicKey=0, unsigned connectionSocketIndex=0, unsigned sendConnectionAttemptCount=6, unsigned timeBetweenSendConnectionAttemptsMS=1000, RakNet::TimeMS timeoutTime=0 );
+	virtual ConnectionAttemptResult Connect( const char* host, unsigned short remotePort, unsigned short vPort, const char *passwordData, int passwordDataLength, PublicKey *publicKey=0, unsigned connectionSocketIndex=0, unsigned sendConnectionAttemptCount=6, unsigned timeBetweenSendConnectionAttemptsMS=1000, RakNet::TimeMS timeoutTime=0 );
 
 	/// \brief Connect to the specified host (ip or domain name) and server port.
 	/// \param[in] host Either a dotted IP address or a domain name.
@@ -172,7 +179,7 @@ public:
 	/// \param[in] timeoutTime Time to elapse before dropping the connection if a reliable message could not be sent. 0 to use the default from SetTimeoutTime(UNASSIGNED_SYSTEM_ADDRESS);
 	/// \return CONNECTION_ATTEMPT_STARTED on successful initiation. Otherwise, an appropriate enumeration indicating failure.
 	/// \note CONNECTION_ATTEMPT_STARTED does not mean you are already connected!
-	virtual ConnectionAttemptResult ConnectWithSocket(const char* host, unsigned short remotePort, const char *passwordData, int passwordDataLength, RakNetSocket2* socket, PublicKey *publicKey=0, unsigned sendConnectionAttemptCount=6, unsigned timeBetweenSendConnectionAttemptsMS=1000, RakNet::TimeMS timeoutTime=0);
+	virtual ConnectionAttemptResult ConnectWithSocket(const char* host, unsigned short remotePort, const char *passwordData, int passwordDataLength, RakPeerSocket* socket, PublicKey *publicKey=0, unsigned sendConnectionAttemptCount=6, unsigned timeBetweenSendConnectionAttemptsMS=1000, RakNet::TimeMS timeoutTime=0);
 
 	/* /// \brief Connect to the specified network ID (Platform specific console function)
 	/// \details Does built-in NAT traversal
@@ -362,7 +369,8 @@ public:
 	/// \param[in] onlyReplyOnAcceptingConnections Only request a reply if the remote system is accepting connections
 	/// \param[in] connectionSocketIndex Index into the array of socket descriptors passed to socketDescriptors in RakPeer::Startup() to send on.
 	/// \return true on success, false on failure (unknown hostname)
-	bool Ping( const char* host, unsigned short remotePort, bool onlyReplyOnAcceptingConnections, unsigned connectionSocketIndex=0 );
+	virtual bool Ping( const char* host, unsigned short remotePort, bool b1, bool b2, std::string stringData, unsigned connectionSocketIndex=0 );
+	virtual bool Ping( const char* host, unsigned short remotePort, unsigned short vPort, bool b1, bool b2, std::string stringData, unsigned connectionSocketIndex=0 );
 
 	/// \brief Returns the average of all ping times read for the specific system or -1 if none read yet
 	/// \param[in] systemAddress Which system we are referring to
@@ -561,13 +569,14 @@ public:
 	/// \note This sends a query to the thread and blocks on the return value for up to one second. In practice it should only take a millisecond or so.
 	/// \param[in] target Which system.
 	/// \return A smart pointer object containing the socket information about the target. Be sure to check IsNull() which is returned if the update thread is unresponsive, shutting down, or if this system is not connected.
-	virtual RakNetSocket2* GetSocket( const SystemAddress target );
+	virtual RakPeerSocket* GetSocket( const SystemAddress target );
+	virtual RakPeerSocket* GetSocket( const unsigned int index );
 
 	/// \brief Gets all sockets in use.
 	/// \note This sends a query to the thread and blocks on the return value for up to one second. In practice it should only take a millisecond or so.
 	/// \param[out] sockets List of RakNetSocket structures in use.
-	virtual void GetSockets( DataStructures::List<RakNetSocket2* > &sockets );
-	virtual void ReleaseSockets( DataStructures::List<RakNetSocket2* > &sockets );
+	virtual void GetSockets( DataStructures::List<RakPeerSocket* > &sockets );
+	virtual void ReleaseSockets( DataStructures::List<RakPeerSocket* > &sockets );
 
 	/// \internal
 	virtual void WriteOutOfBandHeader(RakNet::BitStream *bitStream);
@@ -678,7 +687,7 @@ public:
 		RakNetGUID guid;
 		int MTUSize;
 		// Reference counted socket to send back on
-		RakNetSocket2* rakNetSocket;
+		RakPeerSocket* rakNetSocket;
 		SystemIndex remoteSystemIndex;
 
 #if LIBCAT_SECURITY==1
@@ -696,23 +705,68 @@ public:
 	// DS_APR
 	//void ProcessChromePacket(RakNetSocket2 *s, const char *buffer, int dataSize, const SystemAddress& recvFromAddress, RakNet::TimeUS timeRead);
 	// /DS_APR
+#if RAKNET_KLEI_RAKPEER_ANDROID_LAYOUT
+public:
+	/// Klei fork additions (Android 2.3.1; KLEI_DELTA.md §2-5). Straightforward
+	/// field accessors and pending-key/cancel-queue helpers are implemented; the
+	/// complex socket-path wrappers are intentionally omitted (see REPORT.md).
+	virtual void SetGame(cGameBase *game);
+	virtual int GetGameIndex(void) const;
+	virtual void SetGameIndex(int index);
+	virtual void SetNetworkManager(cNetworkManager *manager);
+	virtual cNetworkManager *GetNetworkManager(void);
+	virtual void SetSteamSocketInterface(ISteamNetworkingSockets *iface);
+	virtual ISteamNetworkingSockets *GetSteamSocketInterface(void);
+	virtual bool HasPendingKeyRequest(void) const;
+	void NewPendingKeyRequest(SystemAddress systemAddress, std::string key);
+	virtual bool GetNextPendingKeyRequest(std::string &key, std::string &region, SystemAddress &systemAddress);
+	void SetPendingKeyRequestRegion(SystemAddress systemAddress, std::string region);
+	void HandleConnectionCancelQueue(void);
+	virtual void SetEncryptionKey(SystemAddress systemAddress, const char *key, bool b);
+	virtual void CloseConnectionWithReason(const AddressOrGUID target, const unsigned char &reason, bool sendDisconnectionNotification);
+	virtual void CloseConnectionWithoutReason(const AddressOrGUID target, bool sendDisconnectionNotification);
+	virtual void PushNotificationToProducer(const AddressOrGUID target, const unsigned char &reason);
+	virtual RakPeerSocket* PreConnect(const char *host, unsigned short remotePort, EOS_ProductUserIdDetails *productUserId);
+	void SendOpenConnectionReply1(int mtuArg, SystemAddress systemAddress, RakPeerSocket *socket);
+#else
+public:
+	virtual void SetGame(cGameBase *game);
+	virtual int GetGameIndex(void) const;
+	virtual void SetGameIndex(int index);
+	virtual void SetNetworkManager(cNetworkManager *manager);
+	virtual cNetworkManager *GetNetworkManager(void);
+	virtual void SetSteamSocketInterface(ISteamNetworkingSockets *iface);
+	virtual ISteamNetworkingSockets *GetSteamSocketInterface(void);
+	virtual bool HasPendingKeyRequest(void) const;
+	virtual bool GetNextPendingKeyRequest(std::string &key, std::string &region, SystemAddress &systemAddress);
+	virtual void SetEncryptionKey(SystemAddress systemAddress, const char *key, bool b);
+	virtual void CloseConnectionWithReason(const AddressOrGUID target, const unsigned char &reason, bool sendDisconnectionNotification);
+	virtual void CloseConnectionWithoutReason(const AddressOrGUID target, bool sendDisconnectionNotification);
+	virtual void PushNotificationToProducer(const AddressOrGUID target, const unsigned char &reason);
+	virtual RakPeerSocket* PreConnect(const char *host, unsigned short remotePort, EOS_ProductUserIdDetails *productUserId);
+	void SendOpenConnectionReply1(int mtuArg, SystemAddress systemAddress, RakPeerSocket *socket);
+#endif
+
 protected:
 
 	friend RAK_THREAD_DECLARATION(UpdateNetworkLoop);
 	//friend RAK_THREAD_DECLARATION(RecvFromLoop);
 	friend RAK_THREAD_DECLARATION(UDTConnect);
 
-	friend bool ProcessOfflineNetworkPacket( SystemAddress systemAddress, const char *data, const int length, RakPeer *rakPeer, RakNetSocket2* rakNetSocket, bool *isOfflineMessage, RakNet::TimeUS timeRead );
+	friend bool ProcessOfflineNetworkPacket( SystemAddress systemAddress, const char *data, const int length, RakPeer *rakPeer, RakPeerSocket* rakNetSocket, bool *isOfflineMessage, RakNet::TimeUS timeRead );
+	friend bool ProcessOfflineNetworkPacket( SystemAddress systemAddress, const char *data, const int length, RakPeer *rakPeer, RakPeerSocket* rakNetSocket, bool *isOfflineMessage, RakNet::TimeUS timeRead, unsigned int extra );
 	friend void ProcessNetworkPacket( const SystemAddress systemAddress, const char *data, const int length, RakPeer *rakPeer, RakNet::TimeUS timeRead, BitStream &updateBitStream );
-	friend void ProcessNetworkPacket( const SystemAddress systemAddress, const char *data, const int length, RakPeer *rakPeer, RakNetSocket2* rakNetSocket, RakNet::TimeUS timeRead, BitStream &updateBitStream );
+	friend void ProcessNetworkPacket( const SystemAddress systemAddress, const char *data, const int length, RakPeer *rakPeer, RakPeerSocket* rakNetSocket, RakNet::TimeUS timeRead, BitStream &updateBitStream );
+	friend void ProcessNetworkPacket( const SystemAddress systemAddress, const char *data, const int length, RakPeer *rakPeer, RakPeerSocket* rakNetSocket, RakNet::TimeUS timeRead, BitStream &updateBitStream, unsigned int extra );
 
 	int GetIndexFromSystemAddress( const SystemAddress systemAddress, bool calledFromNetworkThread ) const;
 	int GetIndexFromGuid( const RakNetGUID guid );
 
 	//void RemoveFromRequestedConnectionsList( const SystemAddress systemAddress );
 	// Two versions needed because some buggy compilers strip the last parameter if unused, and crashes
-	ConnectionAttemptResult SendConnectionRequest( const char* host, unsigned short remotePort, const char *passwordData, int passwordDataLength, PublicKey *publicKey, unsigned connectionSocketIndex, unsigned int extraData, unsigned sendConnectionAttemptCount, unsigned timeBetweenSendConnectionAttemptsMS, RakNet::TimeMS timeoutTime, RakNetSocket2* socket );
-	ConnectionAttemptResult SendConnectionRequest( const char* host, unsigned short remotePort, const char *passwordData, int passwordDataLength, PublicKey *publicKey, unsigned connectionSocketIndex, unsigned int extraData, unsigned sendConnectionAttemptCount, unsigned timeBetweenSendConnectionAttemptsMS, RakNet::TimeMS timeoutTime );
+	ConnectionAttemptResult SendConnectionRequest( const char* host, unsigned short remotePort, unsigned short vPort, const char *passwordData, int passwordDataLength, PublicKey *publicKey, unsigned connectionSocketIndex, unsigned int extraData, unsigned sendConnectionAttemptCount, unsigned timeBetweenSendConnectionAttemptsMS, RakNet::TimeMS timeoutTime, RakPeerSocket* socket );
+	ConnectionAttemptResult SendConnectionRequest( const char* host, unsigned short remotePort, unsigned short vPort, const char *passwordData, int passwordDataLength, PublicKey *publicKey, unsigned connectionSocketIndex, unsigned int extraData, unsigned sendConnectionAttemptCount, unsigned timeBetweenSendConnectionAttemptsMS, RakNet::TimeMS timeoutTime );
+	ConnectionAttemptResult _InternalSendConnectionRequest( const char* host, unsigned short remotePort, unsigned short vPort, const char *passwordData, int passwordDataLength, PublicKey *publicKey, unsigned connectionSocketIndex, unsigned int extraData, unsigned sendConnectionAttemptCount, unsigned timeBetweenSendConnectionAttemptsMS, RakNet::TimeMS timeoutTime, RakPeerSocket* socket );
 	///Get the reliability layer associated with a systemAddress.  
 	/// \param[in] systemAddress The player identifier 
 	/// \return 0 if none
@@ -724,7 +778,7 @@ protected:
 	void ParseConnectionRequestPacket( RakPeer::RemoteSystemStruct *remoteSystem, const SystemAddress &systemAddress, const char *data, int byteSize);
 	void OnConnectionRequest( RakPeer::RemoteSystemStruct *remoteSystem, RakNet::Time incomingTimestamp );
 	///Send a reliable disconnect packet to this player and disconnect them when it is delivered
-	void NotifyAndFlagForShutdown( const SystemAddress systemAddress, bool performImmediate, unsigned char orderingChannel, PacketPriority disconnectionNotificationPriority );
+	void NotifyAndFlagForShutdown( const SystemAddress systemAddress, bool performImmediate, unsigned char orderingChannel, PacketPriority disconnectionNotificationPriority, unsigned char notificationReason );
 	///Returns how many remote systems initiated a connection to us
 	unsigned int GetNumberOfRemoteInitiatedConnections( void ) const;
 	///	\brief Get a free remote system from the list and assign our systemAddress to it.
@@ -735,7 +789,7 @@ protected:
 	/// \param[in] thisIPConnectedRecently	Is this IP connected recently? set to False;
 	/// \param[in] bindingAddress	Address to be binded with the remote system
 	/// \param[in] incomingMTU	MTU for the remote system
-	RemoteSystemStruct * AssignSystemAddressToRemoteSystemList( const SystemAddress systemAddress, RemoteSystemStruct::ConnectMode connectionMode, RakNetSocket2* incomingRakNetSocket, bool *thisIPConnectedRecently, SystemAddress bindingAddress, int incomingMTU, RakNetGUID guid, bool useSecurity );
+	RemoteSystemStruct * AssignSystemAddressToRemoteSystemList( const SystemAddress systemAddress, RemoteSystemStruct::ConnectMode connectionMode, RakPeerSocket* incomingRakNetSocket, bool *thisIPConnectedRecently, SystemAddress bindingAddress, int incomingMTU, RakNetGUID guid, bool useSecurity );
 	///	\brief Adjust the timestamp of the incoming packet to be relative to this system.
 	/// \param[in] data	Data in the incoming packet.
 	/// \param[in] systemAddress Sender of the incoming packet.
@@ -748,6 +802,25 @@ protected:
 	bool IsLoopbackAddress(const AddressOrGUID &systemIdentifier, bool matchPort) const;
 	SystemAddress GetLoopbackAddress(void) const;
 
+#if RAKNET_KLEI_RAKPEER_ANDROID_LAYOUT
+	// Klei fork, Android 2.3.1 (KLEI_DELTA.md §1.6): +0x10..+0x4f prefix block.
+	// Two std::string[24] (+0x10/+0x28; never written in the shipped build) and
+	// the per-address pending-key-request List (+0x40). Element layout is the
+	// 0x60-byte target struct: state@0, systemAddress@4, key@0x20 ("KU"),
+	// region@0x38 ("Region"), socket@0x50, portOrMtu@0x58.
+	struct EncryptionKeyRequest
+	{
+		uint32_t state;
+		SystemAddress systemAddress;
+		std::string key;
+		std::string region;
+		RakPeerSocket *socket;
+		uint32_t portOrMtu;
+	};
+	std::string pendingKeyRequestKey;
+	std::string pendingKeyRequestRegion;
+	DataStructures::List<EncryptionKeyRequest> pendingKeyRequests;
+#endif
 	///Set this to true to terminate the Peer thread execution 
 	volatile bool endThreads;
 	///true if the peer thread is active. 
@@ -843,7 +916,7 @@ protected:
 		unsigned timeBetweenSendConnectionAttemptsMS;
 		RakNet::TimeMS timeoutTime;
 		PublicKeyMode publicKeyMode;
-		RakNetSocket2* socket;
+		RakPeerSocket* socket;
 		enum {CONNECT=1, /*PING=2, PING_OPEN_CONNECTIONS=4,*/ /*ADVERTISE_SYSTEM=2*/} actionToTake;
 
 #if LIBCAT_SECURITY==1
@@ -864,7 +937,15 @@ protected:
 	DataStructures::List<PluginInterface2*> pluginListTS, pluginListNTS;
 
 	DataStructures::Queue<RequestedConnectionStruct*> requestedConnectionQueue;
+#if RAKNET_KLEI_RAKPEER_ANDROID_LAYOUT
+	// Klei fork: connection-cancel queue (+0x3c0) and mutex (+0x400), see
+	// HandleConnectionCancelQueue target 0x92ea38.
+	DataStructures::Queue<SystemAddress> connectionCancelQueue;
+#endif
 	SimpleMutex requestedConnectionQueueMutex;
+#if RAKNET_KLEI_RAKPEER_ANDROID_LAYOUT
+	SimpleMutex connectionCancelQueueMutex;
+#endif
 
 	// void RunMutexedUpdateCycle(void);
 
@@ -887,6 +968,7 @@ protected:
 		RakNetSocket2* socket;
 		unsigned short port;
 		uint32_t receipt;
+		unsigned char notificationReason;
 		enum {BCS_SEND, BCS_CLOSE_CONNECTION, BCS_GET_SOCKET, BCS_CHANGE_SYSTEM_ADDRESS,/* BCS_USE_USER_SOCKET, BCS_REBIND_SOCKET_ADDRESS, BCS_RPC, BCS_RPC_SHIFT,*/ BCS_DO_NOTHING} command;
 	};
 
@@ -913,7 +995,7 @@ protected:
 	{
 		SocketQueryOutput() {}
 		~SocketQueryOutput() {}
-		DataStructures::List<RakNetSocket2* > sockets;
+		DataStructures::List<RakPeerSocket* > sockets;
 	};
 
 	DataStructures::ThreadsafeAllocatingQueue<SocketQueryOutput> socketQueryOutput;
@@ -923,7 +1005,7 @@ protected:
 
 	void PingInternal( const SystemAddress target, bool performImmediate, PacketReliability reliability );
 	// This stores the user send calls to be handled by the update thread.  This way we don't have thread contention over systemAddresss
-	void CloseConnectionInternal( const AddressOrGUID& systemIdentifier, bool sendDisconnectionNotification, bool performImmediate, unsigned char orderingChannel, PacketPriority disconnectionNotificationPriority );
+	void CloseConnectionInternal( const AddressOrGUID& systemIdentifier, bool sendDisconnectionNotification, bool performImmediate, unsigned char orderingChannel, PacketPriority disconnectionNotificationPriority, const unsigned char &notificationReason );
 	void SendBuffered( const char *data, BitSize_t numberOfBitsToSend, PacketPriority priority, PacketReliability reliability, char orderingChannel, const AddressOrGUID systemIdentifier, bool broadcast, RemoteSystemStruct::ConnectMode connectionMode, uint32_t receipt );
 	void SendBufferedList( const char **data, const int *lengths, const int numParameters, PacketPriority priority, PacketReliability reliability, char orderingChannel, const AddressOrGUID systemIdentifier, bool broadcast, RemoteSystemStruct::ConnectMode connectionMode, uint32_t receipt );
 	bool SendImmediate( char *data, BitSize_t numberOfBitsToSend, PacketPriority priority, PacketReliability reliability, char orderingChannel, const AddressOrGUID systemIdentifier, bool broadcast, bool useCallerDataAllocation, RakNet::TimeUS currentTime, uint32_t receipt );
@@ -942,8 +1024,9 @@ protected:
 	bool trackFrequencyTable;
 
 	// Smart pointer so I can return the object to the user
-	DataStructures::List<RakNetSocket2* > socketList;
+	DataStructures::List<RakPeerSocket* > socketList;
 	void DerefAllSockets(void);
+	__attribute__((noinline)) void DerefAllSocketsOutOfLine(void);
 	unsigned int GetRakNetSocketFromUserConnectionSocketIndex(unsigned int userIndex) const;
 	// Used for RPC replies
 	RakNet::BitStream *replyFromTargetBS;
@@ -1003,6 +1086,22 @@ protected:
 	/// with the reliability types that contain RECEIPT in the name
 	SimpleMutex sendReceiptSerialMutex;
 	uint32_t sendReceiptSerial;
+#if RAKNET_KLEI_RAKPEER_ANDROID_LAYOUT
+	// Klei fork tail (KLEI_DELTA.md §1.6, confirmed by target accessors
+	// SetSteamSocketInterface@0xa33b70, SetNetworkManager@0xa270f4,
+	// SetGame@0xa3ca9c, SetGameIndex@0xa270ec; sizeof 0x8e8).
+	ISteamNetworkingSockets *steamSocketInterface;
+	cNetworkManager *networkManager;
+	cGameBase *gameBase;
+	int gameIndex;
+#else
+	// 8-byte tail field observed at RakPeer+0x9d0 in the shipped macOS x86_64
+	// target (r765779): offset 2512, width 8, sizeof 2520. Name, type and meaning
+	// are UNKNOWN; no virtual function is declared for it. Evidence:
+	// builds/raknet-orca/run_b5954ba86216/DELTA05/TR/facts.jsonl
+	// (field.last.offset/width, vslot.90/91) and DELTA05/IL/facts.jsonl.
+	uint64_t unknownQword0x9d0;
+#endif
 	void ResetSendReceipt(void);
 	void OnConnectedPong(RakNet::Time sendPingTime, RakNet::Time sendPongTime, RemoteSystemStruct *remoteSystem);
 	void CallPluginCallbacks(DataStructures::List<PluginInterface2*> &pluginList, Packet *packet);
