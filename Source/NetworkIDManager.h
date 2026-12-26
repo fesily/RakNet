@@ -70,8 +70,15 @@ protected:
 	NetworkIDObject *networkIdHash[NETWORK_ID_MANAGER_HASH_LENGTH];
 	unsigned int NetworkIDToHashIndex(NetworkID networkId);
 	uint64_t startingOffset;
+	// Klei fork (i386 reference): local NetworkID range.
+	// Reference layout: startingOffset@0x1004, localRangeLow@0x100c,
+	// localRangeHigh@0x1014.
+	uint64_t localRangeLow;
+	uint64_t localRangeHigh;
 	/// \internal
 	NetworkID GetNewNetworkID(void);
+public:
+	void SetLocalRange(uint64_t low, uint64_t high);
 
 };
 

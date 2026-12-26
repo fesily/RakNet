@@ -26,8 +26,22 @@ STATIC_FACTORY_DEFINITIONS(NetworkIDManager,NetworkIDManager)
 
 NetworkIDManager::NetworkIDManager()
 {
-	startingOffset = RakPeerInterface::Get64BitUniqueRandomNumber();
+	// Reference ctor 0x21dc82: startingOffset=-2, localRangeLow=0,
+	// localRangeHigh=-2.
+	startingOffset = (uint64_t) -2;
+	localRangeLow = 0;
+	localRangeHigh = (uint64_t) -2;
 	Clear();
+}
+void NetworkIDManager::SetLocalRange(uint64_t low, uint64_t high)
+{
+	// Reference 0x21df76: store low/high at +0x100c/+0x1014, and clamp
+	// startingOffset (+0x1004) to high when outside [low, high].
+	uint64_t cur = startingOffset;
+	localRangeLow = low;
+	localRangeHigh = high;
+	if (cur < low || cur > high)
+		startingOffset = high;
 }
 NetworkIDManager::~NetworkIDManager(void)
 {
@@ -51,14 +65,40 @@ NetworkIDObject *NetworkIDManager::GET_BASE_OBJECT_FROM_ID(NetworkID x)
 }
 NetworkID NetworkIDManager::GetNewNetworkID(void)
 {
-    while (GET_BASE_OBJECT_FROM_ID(++startingOffset))
-        ;
-	if (startingOffset==UNASSIGNED_NETWORK_ID)
+	// Reference 0x21ddce: wrap inside [localRangeLow, localRangeHigh].
+	uint64_t candidate = ++startingOffset;
+	if (candidate <= localRangeHigh)
 	{
-		while (GET_BASE_OBJECT_FROM_ID(++startingOffset))
-			;
+		do
+		{
+			NetworkIDObject *nio = networkIdHash[NetworkIDToHashIndex((NetworkID) candidate)];
+			if (nio == 0)
+				return (NetworkID) candidate;
+			while (nio->GetNetworkID() != (NetworkID) candidate)
+			{
+				nio = nio->nextInstanceForNetworkIDManager;
+				if (nio == 0)
+					return (NetworkID) startingOffset;
+			}
+			candidate = ++startingOffset;
+		} while (candidate <= localRangeHigh);
 	}
-    return startingOffset;
+	candidate = localRangeLow;
+	startingOffset = candidate;
+	while (candidate <= localRangeHigh)
+	{
+		NetworkIDObject *nio = networkIdHash[NetworkIDToHashIndex((NetworkID) candidate)];
+		if (nio == 0)
+			return (NetworkID) candidate;
+		while (nio->GetNetworkID() != (NetworkID) candidate)
+		{
+			nio = nio->nextInstanceForNetworkIDManager;
+			if (nio == 0)
+				return (NetworkID) startingOffset;
+		}
+		candidate = ++startingOffset;
+	}
+	return (NetworkID) localRangeHigh;
 }
 unsigned int NetworkIDManager::NetworkIDToHashIndex(NetworkID networkId)
 {

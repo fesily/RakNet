@@ -170,7 +170,7 @@ RakNet::RakString Table::Cell::ToString(ColumnType columnType)
 
 	if (columnType==NUMERIC)
 	{
-		return RakNet::RakString("%f", i);
+		return RakNet::RakStringF("%f", i);
 	}
 	else if (columnType==STRING)
 	{
@@ -182,7 +182,7 @@ RakNet::RakString Table::Cell::ToString(ColumnType columnType)
 	}
 	else if (columnType==POINTER)
 	{
-		return RakNet::RakString("%p", ptr);
+		return RakNet::RakStringF("%p", ptr);
 	}
 
 	return RakNet::RakString();

@@ -288,6 +288,9 @@ struct RAK_DLL_EXPORT SystemAddress
 	/// \internal Sets the port. The port value should already be in network order.
 	void SetPortNetworkOrder(unsigned short s);
 
+	/// Reference 0x225c5e: raw IPv4 address word (network order).
+	unsigned int IPToUInt(void) const;
+
 	/// Old version, for crap platforms that don't support newer socket functions
 	bool SetBinaryAddress(const char *str, char portDelineator=':');
 	/// Old version, for crap platforms that don't support newer socket functions

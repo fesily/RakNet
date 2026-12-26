@@ -58,7 +58,7 @@ NetworkIDManager * NetworkIDObject::GetNetworkIDManager( void ) const
 {
 	return networkIDManager;
 }
-NetworkID NetworkIDObject::GetNetworkID( void )
+NetworkID NetworkIDObject::GetNetworkID( void ) const
 {
 	return networkID;
 }

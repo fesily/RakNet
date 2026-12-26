@@ -17,6 +17,11 @@
 #include "RakPeerInterface.h"
 #include "NetworkIDManager.h"
 
+#if defined(__APPLE__)
+extern void *cLoggerSingleton __asm__("_ZN4Util10cSingletonI7cLoggerE9mInstanceE") __attribute__((weak));
+extern "C" void KleiLoggerLog(void *, int, int, const char *, ...) __asm__("_ZN21cLoggerImplementation3LogENS_9eLogLevelEN7LogType4TypeEPKcz") __attribute__((weak));
+#endif
+
 using namespace RakNet;
 
 // DEFINE_MULTILIST_PTR_TO_MEMBER_COMPARISONS(LastSerializationResult,Replica3*,replica);
@@ -59,7 +64,7 @@ LastSerializationResult::LastSerializationResult()
 {
 	replica=0;
 	lastSerializationResultBS=0;
-	whenLastSerialized = RakNet::GetTime();
+	whenLastSerialized = 0;
 }
 LastSerializationResult::~LastSerializationResult()
 {
@@ -81,6 +86,10 @@ ReplicaManager3::ReplicaManager3()
 	defaultSendParameters.priority=HIGH_PRIORITY;
 	defaultSendParameters.reliability=RELIABLE_ORDERED;
 	defaultSendParameters.sendReceipt=0;
+	frameFlag0x1c=0;
+	frameDeserializeInterval=0;
+	frameAdaptiveCap=0;
+	unknownQword0x30=0;
 	autoSerializeInterval=30;
 	lastAutoSerializeOccurance=0;
 	autoCreateConnections=true;
@@ -138,7 +147,7 @@ void ReplicaManager3::AutoCreateConnectionList(
 {
 	for (unsigned int index=0; index < participantListIn.Size(); index++)
 	{
-		if (GetConnectionByGUID(participantListIn[index], worldId)==false)
+		if (GetConnectionByGUID(participantListIn[index], worldId)==0)
 		{
 			Connection_RM3 *connection = AllocConnection(rakPeerInterface->GetSystemAddressFromGuid(participantListIn[index]), participantListIn[index]);
 			if (connection)
@@ -249,7 +258,7 @@ RakNet::Connection_RM3 * ReplicaManager3::PopConnection(unsigned int index, Worl
 		}
 	}
 
-	BroadcastDestructionList(broadcastList, connection->GetSystemAddress());
+	BroadcastDestructionList(broadcastList, connection->GetRakNetGUID());
 	for (index2=0; index2 < destructionList.Size(); index2++)
 	{
 		// Do lookup in case DeallocReplica destroyed one of of the later Replica3 instances in the list
@@ -321,8 +330,10 @@ unsigned int ReplicaManager3::ReferenceInternal(RakNet::Replica3 *replica3, Worl
 		RakAssert(world->networkIDManager);
 		replica3->SetNetworkIDManager(world->networkIDManager);
 		// If it crashes on rakPeerInterface==0 then you didn't call RakPeerInterface::AttachPlugin()
-		if (replica3->creatingSystemGUID==UNASSIGNED_RAKNET_GUID)
+		if (replica3->creatingSystemGUID==UNASSIGNED_RAKNET_GUID && rakPeerInterface != 0)
+		{
 			replica3->creatingSystemGUID=rakPeerInterface->GetGuidFromSystemAddress(UNASSIGNED_SYSTEM_ADDRESS);
+		}
 		replica3->replicaManager=this;
 		if (replica3->referenceIndex==(uint32_t)-1)
 		{
@@ -506,6 +517,22 @@ void ReplicaManager3::SetAutoSerializeInterval(RakNet::Time intervalMS)
 	autoSerializeInterval=intervalMS;
 }
 
+void ReplicaManager3::SetBucketCount(unsigned short bucketCount)
+{
+	// Target 0x9596e0 is a bare `ret`; the shipped build compiles it out.
+	(void) bucketCount;
+}
+void ReplicaManager3::SetFrameDeserializeInterval(RakNet::Time intervalMS)
+{
+	// Reference 0x246ea4:
+	//   store interval at +0x20; clamp cap at +0x28 to min(cap, interval);
+	//   flag +0x1c &= (interval != 0).
+	frameDeserializeInterval = intervalMS;
+	if (frameAdaptiveCap > intervalMS)
+		frameAdaptiveCap = intervalMS;
+	frameFlag0x1c &= (intervalMS != 0) ? 1 : 0;
+}
+
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 void ReplicaManager3::GetConnectionsThatHaveReplicaConstructed(Replica3 *replica, DataStructures::List<Connection_RM3*> &connectionsThatHaveConstructedThisReplica, WorldId worldId)
@@ -648,80 +675,71 @@ void ReplicaManager3::SetNetworkIDManager(NetworkIDManager *_networkIDManager, W
 
 PluginReceiveResult ReplicaManager3::OnReceive(Packet *packet)
 {
-	if (packet->length<2)
+	// Target 0x954108: Klei frame protocol. WorldId is always 0 and there is
+	// no world-id byte on the wire; packet ids 0x87/0x88/0x8b are the frame
+	// construct-serialize / serialize / destruction messages.
+	if (packet->length == 0)
 		return RR_CONTINUE_PROCESSING;
 
-	WorldId incomingWorldId;
-
-	RakNet::Time timestamp=0;
-	unsigned char packetIdentifier, packetDataOffset;
-	if ( ( unsigned char ) packet->data[ 0 ] == ID_TIMESTAMP )
+	RakNet::Time timestamp = 0;
+	unsigned char packetIdentifier = packet->data[0];
+	unsigned char packetDataOffset = 1;
+	if (packetIdentifier == ID_TIMESTAMP)
 	{
-		if ( packet->length > sizeof( unsigned char ) + sizeof( RakNet::Time ) )
+		if (packet->length < (int) (sizeof(unsigned char) + sizeof(RakNet::Time) + sizeof(unsigned char)))
+			return RR_STOP_PROCESSING_AND_DEALLOCATE;
+		packetIdentifier = packet->data[sizeof(unsigned char) + sizeof(RakNet::Time)];
+		uint64_t temp;
+		RakNet::BitStream tsBs(packet->data + sizeof(MessageID), sizeof(RakNet::Time), false);
+		if (BitStream::IsNetworkOrderInternal())
 		{
-			packetIdentifier = ( unsigned char ) packet->data[ sizeof( unsigned char ) + sizeof( RakNet::Time ) ];
-			// Required for proper endian swapping
-			RakNet::BitStream tsBs(packet->data+sizeof(MessageID),packet->length-1,false);
-			tsBs.Read(timestamp);
-			// Next line assumes worldId is only 1 byte
-			RakAssert(sizeof(WorldId)==1);
-			incomingWorldId=packet->data[sizeof( unsigned char )*2 + sizeof( RakNet::Time )];
-			packetDataOffset=sizeof( unsigned char )*3 + sizeof( RakNet::Time );
+			tsBs.ReadBits((unsigned char *) &timestamp, 64, true);
 		}
 		else
-			return RR_STOP_PROCESSING_AND_DEALLOCATE;
-	}
-	else
-	{
-		packetIdentifier = ( unsigned char ) packet->data[ 0 ];
-		// Next line assumes worldId is only 1 byte
-		RakAssert(sizeof(WorldId)==1);
-		incomingWorldId=packet->data[sizeof( unsigned char )];
-		packetDataOffset=sizeof( unsigned char )*2;
+		{
+			if (tsBs.ReadBits((unsigned char *) &temp, 64, true))
+				BitStream::ReverseBytes((unsigned char *) &temp, (unsigned char *) &timestamp, 8);
+		}
+		packetDataOffset = (unsigned char) (sizeof(unsigned char) * 2 + sizeof(RakNet::Time));
 	}
 
-	if (worldsArray[incomingWorldId]==0)
+	if (worldsArray[0] == 0)
 		return RR_CONTINUE_PROCESSING;
 
 	switch (packetIdentifier)
 	{
-	case ID_REPLICA_MANAGER_CONSTRUCTION:
-		return OnConstruction(packet, packet->data, packet->length, packet->guid, packetDataOffset, incomingWorldId);
-	case ID_REPLICA_MANAGER_SERIALIZE:
-		return OnSerialize(packet, packet->data, packet->length, packet->guid, timestamp, packetDataOffset, incomingWorldId);
-	case ID_REPLICA_MANAGER_DOWNLOAD_STARTED:
-		if (packet->wasGeneratedLocally==false)
-		{
-			return OnDownloadStarted(packet, packet->data, packet->length, packet->guid, packetDataOffset, incomingWorldId);
-		}
-		else
-			break;
-	case ID_REPLICA_MANAGER_DOWNLOAD_COMPLETE:
-		if (packet->wasGeneratedLocally==false)
-		{
-			return OnDownloadComplete(packet, packet->data, packet->length, packet->guid, packetDataOffset, incomingWorldId);
-		}
-		else
-			break;
 	case ID_REPLICA_MANAGER_SCOPE_CHANGE:
 		{
-			Connection_RM3 *connection = GetConnectionByGUID(packet->guid, incomingWorldId);
-			if (connection && connection->isValidated==false)
+			Connection_RM3 *connection = GetConnectionByGUID(packet->guid, 0);
+			if (connection && connection->isValidated == false)
 			{
-				// This connection is now confirmed bidirectional
-				connection->isValidated=true;
-				// Reply back on validation
-				connection->SendValidation(rakPeerInterface,incomingWorldId);
+				connection->isValidated = true;
+				connection->SendValidation(rakPeerInterface, 0);
 			}
+			return RR_CONTINUE_PROCESSING;
 		}
+	case ID_REPLICA_MANAGER_DOWNLOAD_STARTED:
+		if (packet->wasGeneratedLocally == false)
+			OnDownloadStarted(packet, packet->data, packet->length, packet->guid, packetDataOffset, 0);
+		return RR_CONTINUE_PROCESSING;
+	case ID_REPLICA_MANAGER_DOWNLOAD_COMPLETE:
+		if (packet->wasGeneratedLocally == false)
+			OnDownloadComplete(packet, packet->data, packet->length, packet->guid, packetDataOffset, 0);
+		return RR_CONTINUE_PROCESSING;
+	case 0x87:
+		return OnFramePacket(packet, packet->data, packet->length, packet->guid, packetDataOffset, 0, timestamp, true);
+	case 0x88:
+		return OnFramePacket(packet, packet->data, packet->length, packet->guid, packetDataOffset, 0, timestamp, false);
+	case 0x8b:
+		return OnDestruction(packet, packet->data, packet->length, packet->guid, packetDataOffset, 0);
+	default:
+		return RR_CONTINUE_PROCESSING;
 	}
-
-	return RR_CONTINUE_PROCESSING;
 }
 
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-void Connection_RM3::AutoConstructByQuery(ReplicaManager3 *replicaManager3, WorldId worldId)
+void Connection_RM3::AutoConstructByQuery(ReplicaManager3 *replicaManager3, WorldId worldId, RakNet::Time curTime)
 {
 	ValidateLists(replicaManager3);
 
@@ -870,7 +888,7 @@ void Connection_RM3::AutoConstructByQuery(ReplicaManager3 *replicaManager3, Worl
 		}
 	}
 
-	SendConstruction(constructedReplicasCulled,destroyedReplicasCulled,replicaManager3->defaultSendParameters,replicaManager3->rakPeerInterface,worldId,replicaManager3);
+	SendConstruction(constructedReplicasCulled,destroyedReplicasCulled,replicaManager3->defaultSendParameters,replicaManager3->rakPeerInterface,worldId,replicaManager3,curTime);
 }
 void ReplicaManager3::Update(void)
 {
@@ -889,7 +907,7 @@ void ReplicaManager3::Update(void)
 		{
 			if (world->connectionList[index]->isValidated==false)
 				continue;
-			world->connectionList[index]->AutoConstructByQuery(this, worldId);
+			world->connectionList[index]->AutoConstructByQuery(this, worldId, time);
 		}
 	}
 
@@ -903,7 +921,8 @@ void ReplicaManager3::Update(void)
 			for (index=0; index < world->userReplicaList.Size(); index++)
 			{
 				world->userReplicaList[index]->forceSendUntilNextUpdate=false;
-				world->userReplicaList[index]->OnUserReplicaPreSerializeTick();
+				// Klei fork: OnUserReplicaPreSerializeTick was removed from the
+				// Replica3 vtable; OnUserReplicaPostSerializeTick is called later.
 			}
 
 			unsigned int index;
@@ -1041,207 +1060,241 @@ void ReplicaManager3::OnDetach(void)
 
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-PluginReceiveResult ReplicaManager3::OnConstruction(Packet *packet, unsigned char *packetData, int packetDataLength, RakNetGUID senderGuid, unsigned char packetDataOffset, WorldId worldId)
+PluginReceiveResult ReplicaManager3::OnFramePacket(Packet *packet, unsigned char *packetData, int packetDataLength, RakNetGUID senderGuid, unsigned char packetDataOffset, WorldId worldId, RakNet::Time timestamp, bool hasConstruction)
 {
-	RM3World *world = worldsArray[worldId];
-
+	// Target 0x9547f4: Klei frame receive loop.
 	Connection_RM3 *connection = GetConnectionByGUID(senderGuid, worldId);
-	if (connection==0)
-	{
-		// Almost certainly a bug
-		RakAssert("Got OnConstruction but no connection yet" && 0);
+	if (connection == 0)
 		return RR_CONTINUE_PROCESSING;
-	}
-	if (connection->groupConstructionAndSerialize)
+
+	if (frameDeserializeInterval != 0)
 	{
-		connection->downloadGroup.Push(packet, __FILE__, __LINE__);
-		return RR_STOP_PROCESSING;
+		RakNet::Time now = RakNet::GetTime();
+		uint64_t elapsed = (uint64_t) (now - unknownQword0x30);
+		if (elapsed < frameAdaptiveCap)
+		{
+			frameFlag0x1c = 1;
+			rakPeerInterface->PushBackPacket(packet, true);
+			return RR_STOP_PROCESSING_AND_RETURN;
+		}
+		if (frameFlag0x1c)
+		{
+			if (frameAdaptiveCap != 0)
+				frameAdaptiveCap--;
+			frameFlag0x1c = 0;
+		}
+		else
+		{
+			frameAdaptiveCap = frameDeserializeInterval;
+		}
+		unknownQword0x30 = (uint64_t) now;
 	}
 
-	RakNet::BitStream bsIn(packetData,packetDataLength,false);
+	BitStream bsIn(packetData, packetDataLength, false);
 	bsIn.IgnoreBytes(packetDataOffset);
-	uint16_t constructionObjectListSize, destructionObjectListSize, index, index2;
-	BitSize_t streamEnd, writeAllocationIDEnd;
-	Replica3 *replica;
-	NetworkID networkId;
-	RakNetGUID creatingSystemGuid;
-	bool actuallyCreateObject=false;
+	if (hasConstruction)
+		OnConstruction(bsIn, connection, worldsArray[worldId]);
+	while (bsIn.GetNumberOfUnreadBits() > 7)
+		OnSerialize(bsIn, connection, worldsArray[worldId], timestamp);
+	return RR_CONTINUE_PROCESSING;
+}
 
+PluginReceiveResult ReplicaManager3::OnDestruction(Packet *packet, unsigned char *packetData, int packetDataLength, RakNetGUID senderGuid, unsigned char packetDataOffset, WorldId worldId)
+{
+	// Target 0x9543ac, transcribed branch-for-branch.
+	RM3World *world = worldsArray[worldId];
+	Connection_RM3 *connection = GetConnectionByGUID(senderGuid, worldId);
+	if (connection == 0)
+		return RR_CONTINUE_PROCESSING;
+
+	RakNet::BitStream bsIn(packetData, packetDataLength, false);
+	bsIn.IgnoreBytes(packetDataOffset);
+	while (bsIn.GetNumberOfUnreadBits() > 7)
+	{
+		NetworkID networkId = 0;
+		if (bsIn.ReadBits((unsigned char *) &networkId, 18, true) && BitStream::IsNetworkOrderInternal())
+			BitStream::ReverseBytesInPlace((unsigned char *) &networkId, 8);
+		Replica3 *replica = world->networkIDManager->GET_OBJECT_FROM_ID<Replica3*>(networkId);
+		if (replica == 0)
+		{
+			bsIn.IgnoreBytes(8);
+			continue;
+		}
+		if (BitStream::IsNetworkOrderInternal())
+		{
+			bsIn.ReadBits((unsigned char *) &replica->deletingSystemGUID.g, 64, true);
+		}
+		else
+		{
+			uint64_t temp;
+			if (bsIn.ReadBits((unsigned char *) &temp, 64, true))
+				BitStream::ReverseBytes((unsigned char *) &temp, (unsigned char *) &replica->deletingSystemGUID.g, 8);
+		}
+
+		replica->PreDestruction(connection);
+		if (replica->QueryRelayDestruction(connection))
+		{
+			DataStructures::List<Replica3*> replicaList;
+			replicaList.Push(replica, _FILE_AND_LINE_);
+			BroadcastDestructionList(replicaList, senderGuid, 0);
+		}
+
+		// Target clean-up always uses worldsArray[0] (worldId only selected
+		// the connection lookup above).
+		RM3World *cleanupWorld = worldsArray[0];
+		for (unsigned int i = 0; i < cleanupWorld->userReplicaList.Size(); i++)
+		{
+			if (cleanupWorld->userReplicaList[i] == replica)
+			{
+				cleanupWorld->userReplicaList.RemoveAtIndex(i);
+				break;
+			}
+		}
+		for (unsigned int i = 0; i < cleanupWorld->connectionList.Size(); i++)
+			cleanupWorld->connectionList[i]->OnDereference(replica, this);
+		DeallocReplicaNoBroadcastDestruction(connection, replica);
+	}
+	return RR_CONTINUE_PROCESSING;
+}
+
+PluginReceiveResult ReplicaManager3::OnConstruction(RakNet::BitStream &inBitstream, Connection_RM3 *connection, RM3World *world)
+{
+	// Target 0x956208: Klei frame-record construction parser.
+	RakNetGUID creatingSystemGuid;
+	uint32_t constructionObjectListSize = 0;
+	uint32_t destructionObjectListSize = 0;
+	if (inBitstream.ReadBit())
+		inBitstream.ReadBitsFromIntegerRange<uint32_t>(constructionObjectListSize, (uint32_t) 0, (uint32_t) 0x3ff, 32 - BitStream::NumberOfLeadingZeroes((uint32_t) 0x3ff), true);
+	if (inBitstream.ReadBit())
+		inBitstream.ReadBitsFromIntegerRange<uint32_t>(destructionObjectListSize, (uint32_t) 0, (uint32_t) 0x3ff, 32 - BitStream::NumberOfLeadingZeroes((uint32_t) 0x3ff), true);
+
+	BitStream bs2;
 	DataStructures::List<bool> actuallyCreateObjectList;
 	DataStructures::List<Replica3*> constructionTickStack;
 
-	RakAssert(world->networkIDManager);
-
-	bsIn.Read(constructionObjectListSize);
-	for (index=0; index < constructionObjectListSize; index++)
+	for (uint32_t index = 0; index < constructionObjectListSize; index++)
 	{
-		bsIn.Read(streamEnd);
-		bsIn.Read(networkId);
-		Replica3* existingReplica = world->networkIDManager->GET_OBJECT_FROM_ID<Replica3*>(networkId);
-		bsIn.Read(actuallyCreateObject);
+		NetworkID networkId = 0;
+		if (inBitstream.ReadBits((unsigned char *) &networkId, 18, true) && BitStream::IsNetworkOrderInternal())
+			BitStream::ReverseBytesInPlace((unsigned char *) &networkId, 8);
+		Replica3 *existingReplica = world->networkIDManager->GET_OBJECT_FROM_ID<Replica3*>(networkId);
+		bool actuallyCreateObject = inBitstream.ReadBit();
 		actuallyCreateObjectList.Push(actuallyCreateObject, _FILE_AND_LINE_);
-		bsIn.AlignReadToByteBoundary();
+
+		uint32_t payloadBits = 0;
+		inBitstream.ReadBitsFromIntegerRange<uint32_t>(payloadBits, (uint32_t) 0, (uint32_t) 0x3ff, 32 - BitStream::NumberOfLeadingZeroes((uint32_t) 0x3ff), true);
 
 		if (actuallyCreateObject)
 		{
-			bsIn.Read(creatingSystemGuid);
-			bsIn.Read(writeAllocationIDEnd);
-
-			//printf("OnConstruction: %i\n",networkId.guid.g); // Removeme
 			if (existingReplica)
 			{
-				existingReplica->replicaManager=this;
-
-				// Network ID already in use
+				existingReplica->replicaManager = this;
 				connection->OnDownloadExisting(existingReplica, this);
-
+				inBitstream.IgnoreBits(payloadBits);
 				constructionTickStack.Push(0, _FILE_AND_LINE_);
-				bsIn.SetReadOffset(streamEnd);
 				continue;
 			}
 
-			bsIn.AlignReadToByteBoundary();
-			replica = connection->AllocReplica(&bsIn, this);
-			if (replica==0)
+			inBitstream.Read(bs2, payloadBits);
+			if (BitStream::IsNetworkOrderInternal())
 			{
-				constructionTickStack.Push(0, _FILE_AND_LINE_);
-				bsIn.SetReadOffset(streamEnd);
-				continue;
+				bs2.ReadBits((unsigned char *) &creatingSystemGuid.g, 64, true);
+			}
+			else
+			{
+				uint64_t temp;
+				if (bs2.ReadBits((unsigned char *) &temp, 64, true))
+					BitStream::ReverseBytes((unsigned char *) &temp, (unsigned char *) &creatingSystemGuid.g, 8);
 			}
 
-			// Go past the bitStream written to with WriteAllocationID(). Necessary in case the user didn't read out the bitStream the same way it was written
-			// bitOffset2 is already aligned
-			bsIn.SetReadOffset(writeAllocationIDEnd);
+			Replica3 *replica = connection->AllocReplica(&bs2, this);
+			if (replica == 0)
+			{
+				bs2.Reset();
+				constructionTickStack.Push(0, _FILE_AND_LINE_);
+				continue;
+			}
 
 			replica->SetNetworkIDManager(world->networkIDManager);
 			replica->SetNetworkID(networkId);
-
-			replica->replicaManager=this;
-			replica->creatingSystemGUID=creatingSystemGuid;
+			replica->replicaManager = this;
+			replica->creatingSystemGUID = creatingSystemGuid;
 
 			if (!replica->QueryRemoteConstruction(connection) ||
-				!replica->DeserializeConstruction(&bsIn, connection))
+				!replica->DeserializeConstruction(&bs2, connection))
 			{
 				DeallocReplicaNoBroadcastDestruction(connection, replica);
-				bsIn.SetReadOffset(streamEnd);
+				bs2.Reset();
 				constructionTickStack.Push(0, _FILE_AND_LINE_);
 				continue;
 			}
 
+			bs2.Reset();
 			constructionTickStack.Push(replica, _FILE_AND_LINE_);
-
-			// Register the replica
-			ReferenceInternal(replica, worldId);
+			ReferenceInternal(replica, world->worldId);
 		}
 		else
 		{
 			if (existingReplica)
 			{
-				existingReplica->DeserializeConstructionExisting(&bsIn, connection);
+				inBitstream.Read(bs2, payloadBits);
+				existingReplica->DeserializeConstructionExisting(&bs2, connection);
+				bs2.Reset();
 				constructionTickStack.Push(existingReplica, _FILE_AND_LINE_);
 			}
 			else
 			{
+				inBitstream.IgnoreBits(payloadBits);
 				constructionTickStack.Push(0, _FILE_AND_LINE_);
 			}
 		}
-
-
-		bsIn.SetReadOffset(streamEnd);
-		bsIn.AlignReadToByteBoundary();
 	}
 
-    RakAssert(constructionTickStack.Size()==constructionObjectListSize);
-	RakAssert(actuallyCreateObjectList.Size()==constructionObjectListSize);
-
-	RakNet::BitStream empty;
-	for (index=0; index < constructionObjectListSize; index++)
+	for (uint32_t index = 0; index < constructionObjectListSize; index++)
 	{
-		bool pdcWritten=false;
-		bsIn.Read(pdcWritten);
-		if (pdcWritten)
+		if (constructionTickStack[index] != 0 && actuallyCreateObjectList[index])
 		{
-			bsIn.AlignReadToByteBoundary();
-			bsIn.Read(streamEnd);
-			bsIn.Read(networkId);
-			if (constructionTickStack[index]!=0)
+			connection->OnDownloadFromThisSystem(constructionTickStack[index], this);
+			for (unsigned int index2 = 0; index2 < world->connectionList.Size(); index2++)
 			{
-				bsIn.AlignReadToByteBoundary();
-				if (actuallyCreateObjectList[index])
-					constructionTickStack[index]->PostDeserializeConstruction(&bsIn, connection);
-				else
-					constructionTickStack[index]->PostDeserializeConstructionExisting(&bsIn, connection);
-			}
-			bsIn.SetReadOffset(streamEnd);
-		}
-		else
-		{
-			if (constructionTickStack[index]!=0)
-			{
-				if (actuallyCreateObjectList[index])
-					constructionTickStack[index]->PostDeserializeConstruction(&empty, connection);
-				else
-					constructionTickStack[index]->PostDeserializeConstructionExisting(&empty, connection);
+				if (world->connectionList[index2] != connection)
+					world->connectionList[index2]->OnDownloadFromOtherSystem(constructionTickStack[index], this);
 			}
 		}
 	}
 
-	for (index=0; index < constructionObjectListSize; index++)
+	for (uint32_t index = 0; index < destructionObjectListSize; index++)
 	{
-		if (constructionTickStack[index]!=0)
+		NetworkID networkId = 0;
+		if (inBitstream.ReadBits((unsigned char *) &networkId, 18, true) && BitStream::IsNetworkOrderInternal())
+			BitStream::ReverseBytesInPlace((unsigned char *) &networkId, 8);
+		Replica3 *replica = world->networkIDManager->GET_OBJECT_FROM_ID<Replica3*>(networkId);
+		if (replica == 0)
 		{
-			if (actuallyCreateObjectList[index])
-			{
-				// Tell the connection(s) that this object exists since they just sent it to us
-				connection->OnDownloadFromThisSystem(constructionTickStack[index], this);
-
-				for (index2=0; index2 < world->connectionList.Size(); index2++)
-				{
-					if (world->connectionList[index2]!=connection)
-						world->connectionList[index2]->OnDownloadFromOtherSystem(constructionTickStack[index], this);
-				}
-			}
-		}
-	}
-
-	// Destructions
-	bool b = bsIn.Read(destructionObjectListSize);
-	(void) b;
-	RakAssert(b);
-	for (index=0; index < destructionObjectListSize; index++)
-	{
-		bsIn.Read(networkId);
-		bsIn.Read(streamEnd);
-		replica = world->networkIDManager->GET_OBJECT_FROM_ID<Replica3*>(networkId);
-		if (replica==0)
-		{
-			// Unknown object
-			bsIn.SetReadOffset(streamEnd);
+			inBitstream.IgnoreBytes(8);
 			continue;
 		}
-		bsIn.Read(replica->deletingSystemGUID);
-		if (replica->DeserializeDestruction(&bsIn,connection))
+		if (BitStream::IsNetworkOrderInternal())
 		{
-			// Make sure it wasn't deleted in DeserializeDestruction
-			if (world->networkIDManager->GET_OBJECT_FROM_ID<Replica3*>(networkId))
-			{
-				replica->PreDestruction(connection);
-
-				// Forward deletion by remote system
-				if (replica->QueryRelayDestruction(connection))
-					BroadcastDestruction(replica,connection->GetSystemAddress());
-				Dereference(replica);
-				DeallocReplicaNoBroadcastDestruction(connection, replica);
-			}
+			inBitstream.ReadBits((unsigned char *) &replica->deletingSystemGUID.g, 64, true);
 		}
 		else
 		{
-			replica->PreDestruction(connection);
-			connection->OnDereference(replica, this);
+			uint64_t temp;
+			if (inBitstream.ReadBits((unsigned char *) &temp, 64, true))
+				BitStream::ReverseBytes((unsigned char *) &temp, (unsigned char *) &replica->deletingSystemGUID.g, 8);
 		}
-
-		bsIn.AlignReadToByteBoundary();
+		replica->PreDestruction(connection);
+		if (replica->QueryRelayDestruction(connection))
+		{
+			DataStructures::List<Replica3*> replicaList;
+			replicaList.Push(replica, _FILE_AND_LINE_);
+			BroadcastDestructionList(replicaList, connection->GetRakNetGUID(), 0);
+		}
+		Dereference(replica);
+		DeallocReplicaNoBroadcastDestruction(connection, replica);
 	}
+
 	return RR_CONTINUE_PROCESSING;
 }
 
@@ -1252,11 +1305,6 @@ PluginReceiveResult ReplicaManager3::OnSerialize(Packet *packet, unsigned char *
 	Connection_RM3 *connection = GetConnectionByGUID(senderGuid, worldId);
 	if (connection==0)
 		return RR_CONTINUE_PROCESSING;
-	if (connection->groupConstructionAndSerialize)
-	{
-		connection->downloadGroup.Push(packet, __FILE__, __LINE__);
-		return RR_STOP_PROCESSING;
-	}
 
 	RM3World *world = worldsArray[worldId];
 	RakAssert(world->networkIDManager);
@@ -1296,20 +1344,8 @@ PluginReceiveResult ReplicaManager3::OnDownloadStarted(Packet *packet, unsigned 
 	Connection_RM3 *connection = GetConnectionByGUID(senderGuid, worldId);
 	if (connection==0)
 		return RR_CONTINUE_PROCESSING;
-	if (connection->QueryGroupDownloadMessages() &&
-		// ID_DOWNLOAD_STARTED will be processed twice, being processed the second time once ID_DOWNLOAD_COMPLETE arrives.
-		// However, the second time groupConstructionAndSerialize will be set to true so it won't be processed a third time
-		connection->groupConstructionAndSerialize==false
-		)
-	{
-		// These messages will be held by the plugin and returned when the download is complete
-		connection->groupConstructionAndSerialize=true;
-		RakAssert(connection->downloadGroup.Size()==0);
-		connection->downloadGroup.Push(packet, __FILE__, __LINE__);
-		return RR_STOP_PROCESSING;
-	}
-
-	connection->groupConstructionAndSerialize=false;
+	// Klei fork: QueryGroupDownloadMessages always returns false in the target
+	// (0x9596e4), and the group download queue fields no longer exist.
 	RakNet::BitStream bsIn(packetData,packetDataLength,false);
 	bsIn.IgnoreBytes(packetDataOffset);
 	connection->DeserializeOnDownloadStarted(&bsIn);
@@ -1323,21 +1359,6 @@ PluginReceiveResult ReplicaManager3::OnDownloadComplete(Packet *packet, unsigned
 	Connection_RM3 *connection = GetConnectionByGUID(senderGuid, worldId);
 	if (connection==0)
 		return RR_CONTINUE_PROCESSING;
-
-	if (connection->groupConstructionAndSerialize==true && connection->downloadGroup.Size()>0)
-	{
-		// Push back buffered packets in front of this one
-		unsigned int i;
-		for (i=0; i < connection->downloadGroup.Size(); i++)
-			rakPeerInterface->PushBackPacket(connection->downloadGroup[i],false);
-
-		// Push this one to be last too. It will be processed again, but the second time 
-		// groupConstructionAndSerialize will be false and downloadGroup will be empty, so it will go past this block
-		connection->downloadGroup.Clear(__FILE__,__LINE__);
-		rakPeerInterface->PushBackPacket(packet,false);
-
-		return RR_STOP_PROCESSING;
-	}
 
 	RakNet::BitStream bsIn(packetData,packetDataLength,false);
 	bsIn.IgnoreBytes(packetDataOffset);
@@ -1365,83 +1386,67 @@ Replica3* ReplicaManager3::GetReplicaByNetworkID(NetworkID networkId, WorldId wo
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 
-void ReplicaManager3::BroadcastDestructionList(DataStructures::List<Replica3*> &replicaListSource, const SystemAddress &exclusionAddress, WorldId worldId)
+void ReplicaManager3::BroadcastDestructionList(DataStructures::List<Replica3*> &replicaListSource, const RakNet::RakNetGUID &exclusionAddress, WorldId worldId)
 {
-	RakNet::BitStream bsOut;
-	unsigned int i,j;
-
-	RakAssert(worldsArray[worldId]!=0 && "World not in use");
+	// Target 0x952bec: queue frame destruction records into each connection's
+	// bitStream2 (message id 0x8b); CheckSendFrameComplete flushes them.
 	RM3World *world = worldsArray[worldId];
-
 	DataStructures::List<Replica3*> replicaList;
-
-	for (i=0; i < replicaListSource.Size(); i++)
+	for (unsigned int i = 0; i < replicaListSource.Size(); i++)
 	{
-		if (replicaListSource[i]==currentlyDeallocatingReplica)
+		if (replicaListSource[i] == currentlyDeallocatingReplica)
 			continue;
-		replicaList.Push(replicaListSource[i], __FILE__, __LINE__);
+		replicaList.Push(replicaListSource[i], _FILE_AND_LINE_);
 	}
-
-	if (replicaList.Size()==0)
+	if (replicaList.Size() == 0)
 		return;
 
-	for (i=0; i < replicaList.Size(); i++)
+	for (unsigned int i = 0; i < replicaList.Size(); i++)
 	{
-		if (replicaList[i]->deletingSystemGUID==UNASSIGNED_RAKNET_GUID)
-			replicaList[i]->deletingSystemGUID=GetRakPeerInterface()->GetGuidFromSystemAddress(UNASSIGNED_SYSTEM_ADDRESS);
+		if (replicaList[i]->deletingSystemGUID == UNASSIGNED_RAKNET_GUID)
+			replicaList[i]->deletingSystemGUID = rakPeerInterface->GetGuidFromSystemAddress(UNASSIGNED_SYSTEM_ADDRESS);
 	}
 
-	for (j=0; j < world->connectionList.Size(); j++)
+	for (unsigned int j = 0; j < world->connectionList.Size(); j++)
 	{
-		if (world->connectionList[j]->GetSystemAddress()==exclusionAddress)
+		if (world->connectionList[j]->GetRakNetGUID() == exclusionAddress)
 			continue;
-
-		bsOut.Reset();
-		bsOut.Write((MessageID)ID_REPLICA_MANAGER_CONSTRUCTION);
-		bsOut.Write(worldId);
-		uint16_t cnt=0;
-		bsOut.Write(cnt); // No construction
-		cnt=(uint16_t) replicaList.Size();
-		BitSize_t cntOffset=bsOut.GetWriteOffset();;
-		bsOut.Write(cnt); // Overwritten at send call
-		cnt=0;
-
-		for (i=0; i < replicaList.Size(); i++)
+		BitStream *connectionBitStream = &world->connectionList[j]->bitStream2;
+		if (connectionBitStream->GetNumberOfBitsUsed() == 0)
+			world->connectionList[j]->SerializeMessageHeader(*connectionBitStream, 0x8b, worldId);
+		if (world->connectionList[j]->constructedReplicaList.Size() == 0)
+			continue;
+		for (unsigned int i = 0; i < replicaList.Size(); i++)
 		{
-			if (world->connectionList[j]->HasReplicaConstructed(replicaList[i])==false)
+			if (!world->connectionList[j]->HasReplicaConstructed(replicaList[i]))
 				continue;
-			cnt++;
-
-			NetworkID networkId;
-			networkId=replicaList[i]->GetNetworkID();
-			bsOut.Write(networkId);
-			BitSize_t offsetStart, offsetEnd;
-			offsetStart=bsOut.GetWriteOffset();
-			bsOut.Write(offsetStart);
-			bsOut.Write(replicaList[i]->deletingSystemGUID);
-			replicaList[i]->SerializeDestruction(&bsOut, world->connectionList[j]);
-			bsOut.AlignWriteToByteBoundary();
-			offsetEnd=bsOut.GetWriteOffset();
-			bsOut.SetWriteOffset(offsetStart);
-			bsOut.Write(offsetEnd);
-			bsOut.SetWriteOffset(offsetEnd);
-		}
-
-		if (cnt>0)
-		{
-			BitSize_t curOffset=bsOut.GetWriteOffset();
-			bsOut.SetWriteOffset(cntOffset);
-			bsOut.Write(cnt);
-			bsOut.SetWriteOffset(curOffset);
-			rakPeerInterface->Send(&bsOut,defaultSendParameters.priority,defaultSendParameters.reliability,defaultSendParameters.orderingChannel,world->connectionList[j]->GetSystemAddress(),false, defaultSendParameters.sendReceipt);
+			NetworkID networkId = replicaList[i]->GetNetworkID();
+			unsigned char temp[8];
+			if (BitStream::IsNetworkOrderInternal())
+			{
+				BitStream::ReverseBytes((unsigned char *) &networkId, temp, 8);
+				connectionBitStream->WriteBits(temp, 18, true);
+			}
+			else
+			{
+				connectionBitStream->WriteBits((const unsigned char *) &networkId, 18, true);
+			}
+			if (BitStream::IsNetworkOrderInternal())
+			{
+				connectionBitStream->WriteBits((const unsigned char *) &replicaList[i]->deletingSystemGUID.g, 64, true);
+			}
+			else
+			{
+				BitStream::ReverseBytes((unsigned char *) &replicaList[i]->deletingSystemGUID.g, temp, 8);
+				connectionBitStream->WriteBits(temp, 64, true);
+			}
 		}
 	}
 }
 
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-
-void ReplicaManager3::BroadcastDestruction(Replica3 *replica, const SystemAddress &exclusionAddress)
+void ReplicaManager3::BroadcastDestruction(Replica3 *replica, const RakNet::RakNetGUID &exclusionAddress)
 {
 	DataStructures::List<Replica3*> replicaList;
 	replicaList.Push(replica, _FILE_AND_LINE_ );
@@ -1456,11 +1461,10 @@ void ReplicaManager3::BroadcastDestruction(Replica3 *replica, const SystemAddres
 Connection_RM3::Connection_RM3(const SystemAddress &_systemAddress, RakNetGUID _guid)
 : systemAddress(_systemAddress), guid(_guid)
 {
-	isValidated=false;
-	isFirstConstruction=true;
-	groupConstructionAndSerialize=false;
-	gotDownloadComplete=false;
-}
+		isValidated=false;
+		isFirstConstruction=true;
+		gotDownloadComplete=false;
+	}
 
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
@@ -1496,120 +1500,75 @@ bool Connection_RM3::HasReplicaConstructed(RakNet::Replica3 *replica)
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 void Connection_RM3::SendSerializeHeader(RakNet::Replica3 *replica, RakNet::Time timestamp, RakNet::BitStream *bs, WorldId worldId)
 {
-	bs->Reset();
-
-	if (timestamp!=0)
+	// Target 0x957cb4: only writes the 18-bit NetworkID (timestamp/worldId ignored).
+	(void) timestamp;
+	(void) worldId;
+	NetworkID networkId = replica->GetNetworkID();
+	if (BitStream::IsNetworkOrderInternal())
 	{
-		bs->Write((MessageID)ID_TIMESTAMP);
-		bs->Write(timestamp);
+		unsigned char temp[8];
+		BitStream::ReverseBytes((unsigned char *) &networkId, temp, 8);
+		bs->WriteBits(temp, 18, true);
 	}
-	bs->Write((MessageID)ID_REPLICA_MANAGER_SERIALIZE);
-	bs->Write(worldId);
-	bs->Write(replica->GetNetworkID());
+	else
+	{
+		bs->WriteBits((unsigned char *) &networkId, 18, true);
+	}
 }
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Klei RM3 message header. r765779 0x1003fb74a / Android 0x9590d8: writes the
+// low byte of messageId as eight bits and ignores worldId and `this`.
+void Connection_RM3::SerializeMessageHeader(RakNet::BitStream &bitStream, unsigned char messageId, unsigned char worldId) const
+{
+	(void) worldId;
+	bitStream.WriteBits(&messageId, 8, true);
+}
+
+// --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+bool Connection_RM3::QueryGroupDownloadMessages(void) const
+{
+	// Target 0x9596e4: unconditional false (Klei removed download grouping).
+	return false;
+}
+Connection_RM3::ConstructionMode Connection_RM3::QueryConstructionMode(void) const
+{
+	// Target 0x9596ec: returns 1 = QUERY_REPLICA_FOR_CONSTRUCTION_AND_DESTRUCTION.
+	return QUERY_REPLICA_FOR_CONSTRUCTION_AND_DESTRUCTION;
+}
 void Connection_RM3::ClearDownloadGroup(RakPeerInterface *rakPeerInterface)
 {
-	unsigned int i;
-	for (i=0; i < downloadGroup.Size(); i++)
-		rakPeerInterface->DeallocatePacket(downloadGroup[i]);
-	downloadGroup.Clear(__FILE__,__LINE__);
+	// Klei fork: the downloadGroup queue no longer exists (target has no field).
+	(void) rakPeerInterface;
 }
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-SendSerializeIfChangedResult Connection_RM3::SendSerialize(RakNet::Replica3 *replica, bool indicesToSend[RM3_NUM_OUTPUT_BITSTREAM_CHANNELS], RakNet::BitStream serializationData[RM3_NUM_OUTPUT_BITSTREAM_CHANNELS], RakNet::Time timestamp, PRO sendParameters[RM3_NUM_OUTPUT_BITSTREAM_CHANNELS], RakPeerInterface *rakPeer, unsigned char worldId, RakNet::Time curTime)
+SendSerializeIfChangedResult Connection_RM3::SendSerialize(RakNet::Replica3 *replica, bool indicesToSend[RM3_NUM_OUTPUT_BITSTREAM_CHANNELS], RakNet::BitStream serializationData[RM3_NUM_OUTPUT_BITSTREAM_CHANNELS], RakNet::Time timestamp, PRO sendParameters[RM3_NUM_OUTPUT_BITSTREAM_CHANNELS], RakPeerInterface *rakPeer, unsigned char worldId, ReplicaManager3 *replicaManager, RakNet::Time curTime)
 {
-	bool channelHasData;
-	BitSize_t sum=0;
-	for (int z=0; z < RM3_NUM_OUTPUT_BITSTREAM_CHANNELS; z++)
-	{
-		if (indicesToSend[z])
-			sum+=serializationData[z].GetNumberOfBitsUsed();
-	}
-
-	RakNet::BitStream out;
+	// Target 0x957d40: writes one Klei frame record into connection->bitStream1
+	// (message id 0x88 if the frame is empty).
+	(void) timestamp;
+	(void) sendParameters;
+	(void) rakPeer;
+	(void) replicaManager;
 	BitSize_t bitsPerChannel[RM3_NUM_OUTPUT_BITSTREAM_CHANNELS];
-
-	if (sum==0)
+	BitSize_t bitLength = serializationData[0].GetNumberOfBitsUsed();
+	if (bitLength == 0)
 	{
-		memset(bitsPerChannel, 0, sizeof(bitsPerChannel));
-		replica->OnSerializeTransmission(&out, this, bitsPerChannel, curTime);
+		bitsPerChannel[0] = 0;
+		replica->OnSerializeTransmission(&bitStream1, this, bitsPerChannel, curTime);
 		return SSICR_DID_NOT_SEND_DATA;
 	}
+	if (bitStream1.GetNumberOfBitsUsed() == 0)
+		SerializeMessageHeader(bitStream1, 0x88, worldId);
+	bitsPerChannel[0] = bitLength;
 
-	RakAssert(replica->GetNetworkID()!=UNASSIGNED_NETWORK_ID);
-
-	BitSize_t bitsUsed;
-
-	int channelIndex;
-	PRO lastPro=sendParameters[0];
-
-	for (channelIndex=0; channelIndex < RM3_NUM_OUTPUT_BITSTREAM_CHANNELS; channelIndex++)
-	{
-		if (channelIndex==0)
-		{
-			SendSerializeHeader(replica, timestamp, &out, worldId);
-		}
-		else if (lastPro!=sendParameters[channelIndex])
-		{
-			// Write out remainder
-			for (int channelIndex2=channelIndex; channelIndex2 < RM3_NUM_OUTPUT_BITSTREAM_CHANNELS; channelIndex2++)
-			{
-				bitsPerChannel[channelIndex2]=0;
-				out.Write(false);
-			}
-
-			// Send remainder
-			replica->OnSerializeTransmission(&out, this, bitsPerChannel, curTime);
-			rakPeer->Send(&out,lastPro.priority,lastPro.reliability,lastPro.orderingChannel,systemAddress,false,lastPro.sendReceipt);
-
-			// If no data left to send, quit out
-			bool anyData=false;
-			for (int channelIndex2=channelIndex; channelIndex2 < RM3_NUM_OUTPUT_BITSTREAM_CHANNELS; channelIndex2++)
-			{
-				if (serializationData[channelIndex2].GetNumberOfBitsUsed()>0)
-				{
-					anyData=true;
-					break;
-				}
-			}
-			if (anyData==false)
-				return SSICR_SENT_DATA;
-
-			// Restart stream
-			SendSerializeHeader(replica, timestamp, &out, worldId);
-
-			for (int channelIndex2=0; channelIndex2 < channelIndex; channelIndex2++)
-			{
-				bitsPerChannel[channelIndex2]=0;
-				out.Write(false);
-			}
-			lastPro=sendParameters[channelIndex];
-		}
-
-		bitsUsed=serializationData[channelIndex].GetNumberOfBitsUsed();
-		channelHasData = indicesToSend[channelIndex]==true && bitsUsed>0;
-		out.Write(channelHasData);
-		if (channelHasData)
-		{
-			bitsPerChannel[channelIndex] = bitsUsed;
-			out.WriteCompressed(bitsUsed);
-			out.AlignWriteToByteBoundary();
-			out.Write(serializationData[channelIndex]);
-			// Crap, forgot this line, was a huge bug in that I'd only send to the first 3 systems
-			serializationData[channelIndex].ResetReadPointer();
-		}
-		else
-		{
-			bitsPerChannel[channelIndex] = 0;
-		}
-	}
-	replica->OnSerializeTransmission(&out, this, bitsPerChannel, curTime);
-	rakPeer->Send(&out,lastPro.priority,lastPro.reliability,lastPro.orderingChannel,systemAddress,false,lastPro.sendReceipt);
+	NetworkID networkId = replica->GetNetworkID();
+	bitStream1.WriteBitsFromIntegerRange<uint64_t>((uint64_t) networkId, (uint64_t) 0, (uint64_t) 0x3ffff, 18, false);
+	bitStream1.Write((uint16_t) bitLength);
+	bitStream1.Write(serializationData[0]);
+	serializationData[0].ResetReadPointer();
+	replica->OnSerializeTransmission(&bitStream1, this, bitsPerChannel, curTime);
 	return SSICR_SENT_DATA;
 }
-
-// --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-
 SendSerializeIfChangedResult Connection_RM3::SendSerializeIfChanged(LastSerializationResult *lsr, SerializeParameters *sp, RakNet::RakPeerInterface *rakPeer, unsigned char worldId, ReplicaManager3 *replicaManager, RakNet::Time curTime)
 {
 	RakNet::Replica3 *replica = lsr->replica;
@@ -1635,7 +1594,7 @@ SendSerializeIfChangedResult Connection_RM3::SendSerializeIfChanged(LastSerializ
 			if (replica->lastSentSerialization.indicesToSend[z])
 				sp->bitsWrittenSoFar+=replica->lastSentSerialization.bitStream[z].GetNumberOfBitsUsed();
 		}
-		return SendSerialize(replica, replica->lastSentSerialization.indicesToSend, replica->lastSentSerialization.bitStream, sp->messageTimestamp, sp->pro, rakPeer, worldId, curTime);
+		return SendSerialize(replica, replica->lastSentSerialization.indicesToSend, replica->lastSentSerialization.bitStream, sp->messageTimestamp, sp->pro, rakPeer, worldId, replicaManager, curTime);
 	}
 
 	for (int i=0; i < RM3_NUM_OUTPUT_BITSTREAM_CHANNELS; i++)
@@ -1690,7 +1649,7 @@ SendSerializeIfChangedResult Connection_RM3::SendSerializeIfChanged(LastSerializ
 			lsr->lastSerializationResultBS->bitStream[z].Write(&sp->outputBitstream[z]);
 			sp->outputBitstream[z].ResetReadPointer();
 		}
-		return SendSerialize(replica, allIndices, sp->outputBitstream, sp->messageTimestamp, sp->pro, rakPeer, worldId, curTime);
+		return SendSerialize(replica, allIndices, sp->outputBitstream, sp->messageTimestamp, sp->pro, rakPeer, worldId, replicaManager, curTime);
 	}
 
 	if (serializationResult==RM3SR_SERIALIZED_ALWAYS_IDENTICALLY)
@@ -1704,7 +1663,7 @@ SendSerializeIfChangedResult Connection_RM3::SendSerializeIfChanged(LastSerializ
 			sp->outputBitstream[z].ResetReadPointer();
 			replica->forceSendUntilNextUpdate=true;
 		}
-		return SendSerialize(replica, replica->lastSentSerialization.indicesToSend, sp->outputBitstream, sp->messageTimestamp, sp->pro, rakPeer, worldId, curTime);
+		return SendSerialize(replica, replica->lastSentSerialization.indicesToSend, sp->outputBitstream, sp->messageTimestamp, sp->pro, rakPeer, worldId, replicaManager, curTime);
 	}
 
 	bool indicesToSend[RM3_NUM_OUTPUT_BITSTREAM_CHANNELS];
@@ -1762,7 +1721,7 @@ SendSerializeIfChangedResult Connection_RM3::SendSerializeIfChanged(LastSerializ
 		replica->forceSendUntilNextUpdate=true;
 
 	// Send out the data
-	return SendSerialize(replica, indicesToSend, sp->outputBitstream, sp->messageTimestamp, sp->pro, rakPeer, worldId, curTime);
+	return SendSerialize(replica, indicesToSend, sp->outputBitstream, sp->messageTimestamp, sp->pro, rakPeer, worldId, replicaManager, curTime);
 }
 
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -2185,196 +2144,152 @@ void Connection_RM3::ValidateLists(ReplicaManager3 *replicaManager) const
 }
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-void Connection_RM3::SendConstruction(DataStructures::List<Replica3*> &newObjects, DataStructures::List<Replica3*> &deletedObjects, PRO sendParameters, RakNet::RakPeerInterface *rakPeer, unsigned char worldId, ReplicaManager3 *replicaManager3)
+void Connection_RM3::SendConstruction(DataStructures::List<Replica3*> &newObjects, DataStructures::List<Replica3*> &deletedObjects, PRO sendParameters, RakNet::RakPeerInterface *rakPeer, unsigned char worldId, ReplicaManager3 *replicaManager3, RakNet::Time curTime)
 {
-	if (newObjects.Size()==0 && deletedObjects.Size()==0)
+	// Target 0x95873c: queue Klei frame construction + destruction records
+	// into connection->bitStream1 (message id 0x87 when the frame is empty).
+	unsigned int newObjectsSize = newObjects.Size();
+	unsigned int deletedObjectsSize = deletedObjects.Size();
+	if (newObjectsSize == 0 && deletedObjectsSize == 0)
 		return;
 
-	// All construction and destruction takes place in the same network message
-	// Otherwise, if objects rely on each other being created the same tick to be valid, this won't always be true
-	//	DataStructures::List<LastSerializationResult* > serializedObjects;
-	BitSize_t offsetStart, offsetStart2, offsetEnd;
-	unsigned int newListIndex, oldListIndex;
-	RakNet::BitStream bsOut;
-	NetworkID networkId;
-	if (isFirstConstruction)
+	if (bitStream1.GetNumberOfBitsUsed() == 0)
+		SerializeMessageHeader(bitStream1, 0x87, worldId);
+
+	if (newObjectsSize != 0)
 	{
-		bsOut.Write((MessageID)ID_REPLICA_MANAGER_DOWNLOAD_STARTED);
-		bsOut.Write(worldId);
-		SerializeOnDownloadStarted(&bsOut);
-		rakPeer->Send(&bsOut,sendParameters.priority,RELIABLE_ORDERED,sendParameters.orderingChannel,systemAddress,false,sendParameters.sendReceipt);
+		bitStream1.Write1();
+		bitStream1.WriteBitsFromIntegerRange<uint32_t>((uint32_t) newObjectsSize, (uint32_t) 0, (uint32_t) 0x3ff, 32 - BitStream::NumberOfLeadingZeroes((uint32_t) 0x3ff), true);
+	}
+	else
+	{
+		bitStream1.Write0();
+	}
+	if (deletedObjectsSize != 0)
+	{
+		bitStream1.Write1();
+		bitStream1.WriteBitsFromIntegerRange<uint32_t>((uint32_t) deletedObjectsSize, (uint32_t) 0, (uint32_t) 0x3ff, 32 - BitStream::NumberOfLeadingZeroes((uint32_t) 0x3ff), true);
+	}
+	else
+	{
+		bitStream1.Write0();
 	}
 
-	//	LastSerializationResult* lsr;
-	bsOut.Reset();
-	bsOut.Write((MessageID)ID_REPLICA_MANAGER_CONSTRUCTION);
-	bsOut.Write(worldId);
-	uint16_t objectSize = (uint16_t) newObjects.Size();
-	bsOut.Write(objectSize);
-
-	// Construction
-	for (newListIndex=0; newListIndex < newObjects.Size(); newListIndex++)
+	BitStream bs2;
+	for (unsigned int newListIndex = 0; newListIndex < newObjectsSize; newListIndex++)
 	{
-		offsetStart=bsOut.GetWriteOffset();
-		bsOut.Write(offsetStart); // overwritten to point to the end of the stream
-		networkId=newObjects[newListIndex]->GetNetworkID();
-		bsOut.Write(networkId);
+		NetworkID networkId = newObjects[newListIndex]->GetNetworkID();
+		if (BitStream::IsNetworkOrderInternal())
+		{
+			unsigned char temp[8];
+			BitStream::ReverseBytes((unsigned char *) &networkId, temp, 8);
+			bitStream1.WriteBits(temp, 18, true);
+		}
+		else
+		{
+			bitStream1.WriteBits((unsigned char *) &networkId, 18, true);
+		}
 
 		RM3ConstructionState cs = newObjects[newListIndex]->QueryConstruction(this, replicaManager3);
-		bool actuallyCreateObject = cs==RM3CS_SEND_CONSTRUCTION;
-		bsOut.Write(actuallyCreateObject);
-		bsOut.AlignWriteToByteBoundary();
-
-		if (actuallyCreateObject)
+		if (cs == RM3CS_SEND_CONSTRUCTION)
 		{
-			// Actually create the object
-			bsOut.Write(newObjects[newListIndex]->creatingSystemGUID);
-			offsetStart2=bsOut.GetWriteOffset();
-			bsOut.Write(offsetStart2); // overwritten to point to after the call to WriteAllocationID
-			bsOut.AlignWriteToByteBoundary(); // Give the user an aligned bitStream in case they use memcpy
-			newObjects[newListIndex]->WriteAllocationID(this, &bsOut);
-			bsOut.AlignWriteToByteBoundary();  // Give the user an aligned bitStream in case they use memcpy
-			offsetEnd=bsOut.GetWriteOffset();
-			bsOut.SetWriteOffset(offsetStart2);
-			bsOut.Write(offsetEnd);
-			bsOut.SetWriteOffset(offsetEnd);
-			newObjects[newListIndex]->SerializeConstruction(&bsOut, this);
+			bitStream1.Write1();
+			if (BitStream::IsNetworkOrderInternal())
+			{
+				bs2.WriteBits((const unsigned char *) &newObjects[newListIndex]->creatingSystemGUID.g, 64, true);
+			}
+			else
+			{
+				unsigned char temp[8];
+				BitStream::ReverseBytes((unsigned char *) &newObjects[newListIndex]->creatingSystemGUID.g, temp, 8);
+				bs2.WriteBits(temp, 64, true);
+			}
+			newObjects[newListIndex]->WriteAllocationID(this, &bs2);
+			newObjects[newListIndex]->SerializeConstruction(&bs2, this);
 		}
 		else
 		{
-			newObjects[newListIndex]->SerializeConstructionExisting(&bsOut, this);
+			bitStream1.Write0();
+			newObjects[newListIndex]->SerializeConstructionExisting(&bs2, this);
 		}
-
-		bsOut.AlignWriteToByteBoundary();
-		offsetEnd=bsOut.GetWriteOffset();
-		bsOut.SetWriteOffset(offsetStart);
-		bsOut.Write(offsetEnd);
-		bsOut.SetWriteOffset(offsetEnd);
+		bitStream1.WriteBitsFromIntegerRange<uint32_t>((uint32_t) bs2.GetNumberOfBitsUsed(), (uint32_t) 0, (uint32_t) 0x3ff, 32 - BitStream::NumberOfLeadingZeroes((uint32_t) 0x3ff), true);
+		bitStream1.Write(bs2);
+		bs2.Reset();
 	}
 
-	RakNet::BitStream bsOut2;
-	for (newListIndex=0; newListIndex < newObjects.Size(); newListIndex++)
+	for (unsigned int oldListIndex = 0; oldListIndex < deletedObjectsSize; oldListIndex++)
 	{
-		bsOut2.Reset();
-		RM3ConstructionState cs = newObjects[newListIndex]->QueryConstruction(this, replicaManager3);
-		if (cs==RM3CS_SEND_CONSTRUCTION)
+		NetworkID networkId = deletedObjects[oldListIndex]->GetNetworkID();
+		if (BitStream::IsNetworkOrderInternal())
 		{
-			newObjects[newListIndex]->PostSerializeConstruction(&bsOut2, this);
+			unsigned char temp[8];
+			BitStream::ReverseBytes((unsigned char *) &networkId, temp, 8);
+			bitStream1.WriteBits(temp, 18, true);
 		}
 		else
 		{
-			RakAssert(cs==RM3CS_ALREADY_EXISTS_REMOTELY);
-			newObjects[newListIndex]->PostSerializeConstructionExisting(&bsOut2, this);
+			bitStream1.WriteBits((unsigned char *) &networkId, 18, true);
 		}
-		if (bsOut2.GetNumberOfBitsUsed()>0)
+		deletedObjects[oldListIndex]->deletingSystemGUID = rakPeer->GetGuidFromSystemAddress(UNASSIGNED_SYSTEM_ADDRESS);
+		if (BitStream::IsNetworkOrderInternal())
 		{
-			bsOut.Write(true);
-			bsOut.AlignWriteToByteBoundary();
-			offsetStart=bsOut.GetWriteOffset();
-			bsOut.Write(offsetStart); // overwritten to point to the end of the stream
-			networkId=newObjects[newListIndex]->GetNetworkID();
-			bsOut.Write(networkId);
-			bsOut.AlignWriteToByteBoundary(); // Give the user an aligned bitStream in case they use memcpy
-			bsOut.Write(&bsOut2);
-			bsOut.AlignWriteToByteBoundary(); // Give the user an aligned bitStream in case they use memcpy
-			offsetEnd=bsOut.GetWriteOffset();
-			bsOut.SetWriteOffset(offsetStart);
-			bsOut.Write(offsetEnd);
-			bsOut.SetWriteOffset(offsetEnd);
+			bitStream1.WriteBits((const unsigned char *) &deletedObjects[oldListIndex]->deletingSystemGUID.g, 64, true);
 		}
 		else
-			bsOut.Write(false);
+		{
+			unsigned char temp[8];
+			BitStream::ReverseBytes((unsigned char *) &deletedObjects[oldListIndex]->deletingSystemGUID.g, temp, 8);
+			bitStream1.WriteBits(temp, 64, true);
+		}
 	}
-	bsOut.AlignWriteToByteBoundary();
 
-	// Destruction
-	objectSize = (uint16_t) deletedObjects.Size();
-	bsOut.Write(objectSize);
-	for (oldListIndex=0; oldListIndex < deletedObjects.Size(); oldListIndex++)
-	{
-		networkId=deletedObjects[oldListIndex]->GetNetworkID();
-		bsOut.Write(networkId);
-		offsetStart=bsOut.GetWriteOffset();
-		bsOut.Write(offsetStart);
-		deletedObjects[oldListIndex]->deletingSystemGUID=rakPeer->GetGuidFromSystemAddress(UNASSIGNED_SYSTEM_ADDRESS);
-		bsOut.Write(deletedObjects[oldListIndex]->deletingSystemGUID);
-		deletedObjects[oldListIndex]->SerializeDestruction(&bsOut, this);
-		bsOut.AlignWriteToByteBoundary();
-		offsetEnd=bsOut.GetWriteOffset();
-		bsOut.SetWriteOffset(offsetStart);
-		bsOut.Write(offsetEnd);
-		bsOut.SetWriteOffset(offsetEnd);
-	}
-	rakPeer->Send(&bsOut,sendParameters.priority,RELIABLE_ORDERED,sendParameters.orderingChannel,systemAddress,false,sendParameters.sendReceipt);
-
-	// TODO - shouldn't this be part of construction?
-
-	// Initial Download serialize to a new system
-	// Immediately send serialize after construction if the replica object already has saved data
-	// If the object was serialized identically, and does not change later on, then the new connection never gets the data
+	// Initial download serialize to a new system (target 0x958b14).
 	SerializeParameters sp;
-	sp.whenLastSerialized=0;
-	RakNet::BitStream emptyBs;
-	for (int index=0; index < RM3_NUM_OUTPUT_BITSTREAM_CHANNELS; index++)
+	sp.whenLastSerialized = 0;
+	BitStream emptyBs;
+	for (int index = 0; index < RM3_NUM_OUTPUT_BITSTREAM_CHANNELS; index++)
 	{
-		sp.lastSentBitstream[index]=&emptyBs;
-		sp.pro[index]=sendParameters;
-		sp.pro[index].reliability=RELIABLE_ORDERED;
+		sp.lastSentBitstream[index] = &emptyBs;
+		sp.pro[index] = sendParameters;
+		sp.pro[index].reliability = RELIABLE_ORDERED;
 	}
+	sp.bitsWrittenSoFar = 0;
+	sp.messageTimestamp = curTime;
 
-	sp.bitsWrittenSoFar=0;
-//	RakNet::Time t = RakNet::GetTimeMS();
-	for (newListIndex=0; newListIndex < newObjects.Size(); newListIndex++)
+	for (unsigned int newListIndex = 0; newListIndex < newObjects.Size(); newListIndex++)
 	{
-		sp.destinationConnection=this;
-		sp.messageTimestamp=0;
-		RakNet::Replica3 *replica = newObjects[newListIndex];
-		// 8/22/09 Forgot ResetWritePointer
-		for (int z=0; z < RM3_NUM_OUTPUT_BITSTREAM_CHANNELS; z++)
-		{
-			sp.outputBitstream[z].ResetWritePointer();
-		}
-
+		sp.destinationConnection = this;
+		Replica3 *replica = newObjects[newListIndex];
+		sp.outputBitstream[0].ResetWritePointer();
 		RM3SerializationResult res = replica->Serialize(&sp);
-		if (res!=RM3SR_NEVER_SERIALIZE_FOR_THIS_CONNECTION &&
-			res!=RM3SR_DO_NOT_SERIALIZE &&
-			res!=RM3SR_SERIALIZED_UNIQUELY)
+		if (res != RM3SR_SERIALIZED_UNIQUELY &&
+			res != RM3SR_DO_NOT_SERIALIZE &&
+			res != RM3SR_NEVER_SERIALIZE_FOR_THIS_CONNECTION)
 		{
 			bool allIndices[RM3_NUM_OUTPUT_BITSTREAM_CHANNELS];
-			for (int z=0; z < RM3_NUM_OUTPUT_BITSTREAM_CHANNELS; z++)
+			allIndices[0] = true;
+			sp.bitsWrittenSoFar += sp.outputBitstream[0].GetNumberOfBitsUsed();
+			SendSerialize(replica, allIndices, sp.outputBitstream, sp.messageTimestamp, sp.pro, rakPeer, worldId, replicaManager3, curTime);
+			for (unsigned int iw = queryToSerializeReplicaList.Size(); iw > 0; iw--)
 			{
-				sp.bitsWrittenSoFar+=sp.outputBitstream[z].GetNumberOfBitsUsed();
-				allIndices[z]=true;
+				LastSerializationResult *lsr = queryToSerializeReplicaList[iw - 1];
+				if (lsr->replica == replica)
+				{
+					lsr->whenLastSerialized = curTime;
+					break;
+				}
 			}
-			SendSerialize(replica, allIndices, sp.outputBitstream, sp.messageTimestamp, sp.pro, rakPeer, worldId, GetTime());
-///			newObjects[newListIndex]->whenLastSerialized=t;
-
 		}
-		// else wait for construction request accepted before serializing
 	}
-
-	if (isFirstConstruction)
-	{
-		bsOut.Reset();
-		bsOut.Write((MessageID)ID_REPLICA_MANAGER_DOWNLOAD_COMPLETE);
-		bsOut.Write(worldId);
-		SerializeOnDownloadComplete(&bsOut);
-		rakPeer->Send(&bsOut,sendParameters.priority,RELIABLE_ORDERED,sendParameters.orderingChannel,systemAddress,false,sendParameters.sendReceipt);
-	}
-
-	isFirstConstruction=false;
-
 }
-
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 void Connection_RM3::SendValidation(RakNet::RakPeerInterface *rakPeer, WorldId worldId)
 {
-	// Hijack to mean sendValidation
+	// Target 0x9521a8: frame header 0x28, no worldId byte on the wire.
 	RakNet::BitStream bsOut;
-	bsOut.Write((MessageID)ID_REPLICA_MANAGER_SCOPE_CHANGE);
-	bsOut.Write(worldId);
-	rakPeer->Send(&bsOut,HIGH_PRIORITY,RELIABLE_ORDERED,0,systemAddress,false);
+	SerializeMessageHeader(bsOut, ID_REPLICA_MANAGER_SCOPE_CHANGE, worldId);
+	rakPeer->Send(&bsOut, HIGH_PRIORITY, RELIABLE_ORDERED, 0, AddressOrGUID(guid), false, 0);
 }
 
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -2401,9 +2316,17 @@ Replica3::~Replica3()
 
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
+void Replica3::OnUserReplicaPreSerializeTick(void)
+{
+	// Reference 0x24b908: empty default body (out-of-line to match the symbol).
+}
+void Replica3::OnUserReplicaPostSerializeTick(void)
+{
+	// Target 0x883dec / reference 0x18c486: empty default body.
+}
 void Replica3::BroadcastDestruction(void)
 {
-	replicaManager->BroadcastDestruction(this,UNASSIGNED_SYSTEM_ADDRESS);
+	replicaManager->BroadcastDestruction(this,UNASSIGNED_RAKNET_GUID);
 }
 
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -2586,6 +2509,78 @@ RM3ActionOnPopConnection Replica3::QueryActionOnPopConnection_PeerToPeer(RakNet:
 {
 	(void) droppedConnection;
 	return RM3AOPC_DELETE_REPLICA;
+}
+
+// --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Klei RM3 frame-loop helpers (target disassembly 0x957f28/0x958f3c/0x958cd8/0x958e08).
+void Connection_RM3::CheckSendFrameStarted(const PRO &sendParameters, RakPeerInterface *rakPeer, unsigned char worldId, bool flag)
+{
+	(void) sendParameters;
+	(void) rakPeer;
+	if (bitStream1.GetNumberOfBitsUsed() != 0)
+		return;
+	// Target 0x957f28: vtable slot 4 with message id 0x87 when flag is set,
+	// 0x88 otherwise (inverted relative to the earlier candidate).
+	SerializeMessageHeader(bitStream1, flag ? 0x87 : 0x88, worldId);
+}
+void Connection_RM3::CheckSendFrameComplete(const PRO &sendParameters, RakPeerInterface *rakPeer, unsigned char worldId)
+{
+	(void) worldId;
+	if (bitStream2.GetNumberOfBitsUsed() >= 2)
+	{
+		rakPeer->Send(&bitStream2, sendParameters.priority, RELIABLE_ORDERED, sendParameters.orderingChannel, AddressOrGUID(guid), false, sendParameters.sendReceipt);
+	}
+	bitStream2.Reset();
+	if (bitStream1.GetNumberOfBitsUsed() >= 2)
+	{
+		rakPeer->Send(&bitStream1, sendParameters.priority, RELIABLE_ORDERED, sendParameters.orderingChannel, AddressOrGUID(guid), false, sendParameters.sendReceipt);
+	}
+	bitStream1.Reset();
+}
+void Connection_RM3::CheckSendInitialDownloadStarted(const PRO &sendParameters, RakPeerInterface *rakPeer, unsigned char worldId)
+{
+	if (!isFirstConstruction)
+		return;
+	BitStream out;
+	SerializeMessageHeader(out, 42, worldId);
+	SerializeOnDownloadStarted(&out);
+	rakPeer->Send(&out, sendParameters.priority, RELIABLE_ORDERED, sendParameters.orderingChannel, AddressOrGUID(guid), false, sendParameters.sendReceipt);
+}
+void Connection_RM3::CheckSendInitialDownloadComplete(const PRO &sendParameters, RakPeerInterface *rakPeer, unsigned char worldId)
+{
+	if (!isFirstConstruction)
+		return;
+	BitStream out;
+	SerializeMessageHeader(out, 43, worldId);
+	SerializeOnDownloadComplete(&out);
+	rakPeer->Send(&out, sendParameters.priority, RELIABLE_ORDERED, sendParameters.orderingChannel, AddressOrGUID(guid), false, sendParameters.sendReceipt);
+	isFirstConstruction = false;
+}
+
+// Target 0x957630: frame OnSerialize (message id already consumed by caller).
+PluginReceiveResult ReplicaManager3::OnSerialize(RakNet::BitStream &inBitstream, Connection_RM3 *sourceConnection, RM3World *world, RakNet::Time timestamp)
+{
+	DeserializeParameters deserializeParameters;
+	deserializeParameters.timeStamp = timestamp;
+	deserializeParameters.sourceConnection = sourceConnection;
+	uint64_t networkId = 0;
+	if (!inBitstream.ReadBitsFromIntegerRange<uint64_t>(networkId, (uint64_t) 0, (uint64_t) 0x3ffff, 18, false))
+		return RR_CONTINUE_PROCESSING;
+	Replica3 *replica = world->networkIDManager->GET_OBJECT_FROM_ID<Replica3*>(networkId);
+	if (replica == 0)
+	{
+#if defined(__APPLE__)
+		void *logger = reinterpret_cast<char *>(cLoggerSingleton) + 4;
+		KleiLoggerLog(logger, 2, 512, "RakNet detected a missing replica (%llu)", (unsigned long long) networkId);
+#endif
+		return RR_CONTINUE_PROCESSING;
+	}
+	deserializeParameters.bitstreamWrittenTo[0] = true;
+	uint16_t bitLength;
+	inBitstream.Read(bitLength);
+	inBitstream.Read(deserializeParameters.serializationBitstream[0], bitLength);
+	replica->Deserialize(&deserializeParameters);
+	return RR_CONTINUE_PROCESSING;
 }
 
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------

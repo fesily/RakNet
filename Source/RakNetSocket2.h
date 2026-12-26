@@ -397,8 +397,6 @@ protected:
 
 
 
-#if   defined(_WIN32)
-
 class RAK_DLL_EXPORT SocketLayerOverride
 {
 public:
@@ -412,6 +410,24 @@ public:
 	// Return -1 to use RakNet's normal recvfrom, 0 to abort RakNet's normal recvfrom, and positive to return data
 	virtual int RakNetRecvFrom( char dataOut[ MAXIMUM_MTU_SIZE ], SystemAddress *senderOut, bool calledFromMainThread )=0;
 };
+
+#if defined(__APPLE__)
+class RAK_DLL_EXPORT RNS2_Generic : public RNS2_Berkley, public RNS2_Windows_Linux_360
+{
+public:
+	RNS2_Generic();
+	virtual ~RNS2_Generic();
+	RNS2BindResult Bind( RNS2_BerkleyBindParameters *bindParameters, const char *file, unsigned int line );
+	RNS2SendResult Send( RNS2_SendParameters *sendParameters, const char *file, unsigned int line );
+	void GetMyIP( SystemAddress *address );
+	void SetSocketLayerOverride( SocketLayerOverride *_slo );
+	SocketLayerOverride* GetSocketLayerOverride( void );
+protected:
+	SocketLayerOverride *slo;
+};
+#endif
+
+#if   defined(_WIN32)
 
 class RNS2_Windows : public RNS2_Berkley, public RNS2_Windows_Linux_360
 {

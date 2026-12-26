@@ -94,6 +94,9 @@ RakNetSocket2* RakNetSocket2Allocator::AllocRNS2(void)
 #elif defined(_WIN32)
 	s2 = RakNet::OP_NEW<RNS2_Windows>(_FILE_AND_LINE_);
 	s2->SetSocketType(RNS2T_WINDOWS);
+#elif defined(__APPLE__)
+	s2 = RakNet::OP_NEW<RNS2_Generic>(_FILE_AND_LINE_);
+	s2->SetSocketType(RNS2T_WINDOWS);
 #else
 	s2 = RakNet::OP_NEW<RNS2_Linux>(_FILE_AND_LINE_);
 	s2->SetSocketType(RNS2T_LINUX);
@@ -509,5 +512,31 @@ RNS2BindResult RNS2_Linux::Bind( RNS2_BerkleyBindParameters *bindParameters, con
 RNS2SendResult RNS2_Linux::Send( RNS2_SendParameters *sendParameters, const char *file, unsigned int line ) {return Send_Windows_Linux_360NoVDP(rns2Socket,sendParameters, file, line);}
 void RNS2_Linux::GetMyIP( SystemAddress addresses[MAXIMUM_NUMBER_OF_INTERNAL_IDS] ) {return GetMyIP_Windows_Linux(addresses);}
 #endif // Linux
+
+#if defined(__APPLE__)
+RNS2_Generic::RNS2_Generic() {slo=0;}
+RNS2_Generic::~RNS2_Generic() {}
+RNS2BindResult RNS2_Generic::Bind( RNS2_BerkleyBindParameters *bindParameters, const char *file, unsigned int line ) {
+	RNS2BindResult bindResult = BindShared(bindParameters, file, line);
+	if (bindResult == BR_FAILED_TO_BIND_SOCKET)
+	{
+		RakSleep(100);
+		bindResult = BindShared(bindParameters, file, line);
+	}
+	return bindResult;
+}
+RNS2SendResult RNS2_Generic::Send( RNS2_SendParameters *sendParameters, const char *file, unsigned int line ) {
+	if (slo)
+	{
+		RNS2SendResult len = slo->RakNetSendTo(sendParameters->data, sendParameters->length, sendParameters->systemAddress);
+		if (len >= 0)
+			return len;
+	}
+	return Send_Windows_Linux_360NoVDP(rns2Socket, sendParameters, file, line);
+}
+void RNS2_Generic::GetMyIP( SystemAddress *address ) { GetMyIP_Windows_Linux_IPV4(address); }
+void RNS2_Generic::SetSocketLayerOverride( SocketLayerOverride *_slo ) {slo = _slo;}
+SocketLayerOverride* RNS2_Generic::GetSocketLayerOverride( void ) {return slo;}
+#endif
 
 #endif //  defined(__native_client__)

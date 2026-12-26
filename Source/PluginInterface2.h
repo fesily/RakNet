@@ -45,7 +45,9 @@ enum PluginReceiveResult
 	RR_CONTINUE_PROCESSING,
 
 	/// The plugin is going to hold on to this message.  Do not deallocate it but do not pass it to other plugins either.
-	RR_STOP_PROCESSING
+	RR_STOP_PROCESSING,
+	/// Klei fork: do not deallocate and return NULL immediately.
+	RR_STOP_PROCESSING_AND_RETURN = 3
 };
 
 /// Reasons why a connection was lost

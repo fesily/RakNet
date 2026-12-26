@@ -43,10 +43,14 @@ public:
 	RakString();
 	RakString(char input);
 	RakString(unsigned char input);
-	RakString(const unsigned char *format, ...);
-	RakString(const char *format, ...);
+	RakString(const unsigned char *str);
+	RakString(const char *str);
 	~RakString();
 	RakString( const RakString & rhs);
+
+	/// Klei fork (r181048): allocate/release the pool mutex.
+	static void Initialize(void);
+	static void Finalize(void);
 
 	/// Implicit return of const char*
 	operator const char* () const {return sharedString->c_str;}
@@ -344,6 +348,15 @@ protected:
 	unsigned char ToLower(unsigned char c);
 	unsigned char ToUpper(unsigned char c);
 	void Realloc(SharedString *sharedString, size_t bytes);
+};
+
+/// Klei fork: variadic formatting variant separated from the literal
+/// RakString constructors (reference r181048).
+class RakStringF : public RakString
+{
+public:
+	RakStringF(const unsigned char *format, ...);
+	RakStringF(const char *format, ...);
 };
 
 }

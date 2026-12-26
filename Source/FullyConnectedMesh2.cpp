@@ -221,7 +221,7 @@ void FullyConnectedMesh2::SetMyContext(BitStream *userContext)
 	}
 
 	RakNet::BitStream bsOut;
-	bsOut.Write((MessageID)ID_FCM2_UPDATE_USER_CONTEXT);
+	bsOut.Write((MessageID)ID_RESERVED_2);
 	bsOut.Write(myContext);
 	myContext.ResetReadPointer();
 
@@ -245,7 +245,7 @@ PluginReceiveResult FullyConnectedMesh2::OnReceive(Packet *packet)
 	case ID_FCM2_REQUEST_FCMGUID:
 		OnRequestFCMGuid(packet);
 		return RR_STOP_PROCESSING_AND_DEALLOCATE;
-	//case ID_FCM2_UPDATE_USER_CONTEXT:
+	//case ID_RESERVED_2:
 	//	OnUpdateUserContext(packet);
 	//	return RR_STOP_PROCESSING_AND_DEALLOCATE;
 	case ID_FCM2_RESPOND_CONNECTION_COUNT:

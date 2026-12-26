@@ -149,6 +149,10 @@ void SystemAddress::SetPortNetworkOrder(unsigned short s)
 	address.addr4.sin_port=s;
 	debugPort=ntohs(s);
 }
+unsigned int SystemAddress::IPToUInt(void) const
+{
+	return address.addr4.sin_addr.s_addr;
+}
 bool SystemAddress::operator==( const SystemAddress& right ) const
 {
 	return address.addr4.sin_port == right.address.addr4.sin_port && EqualsExcludingPort(right);

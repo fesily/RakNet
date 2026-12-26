@@ -39,10 +39,22 @@ public:
 
 static RakStringCleanup cleanup;
 
+static SimpleMutex *kleiRakStringPoolMutex = 0;
+
+void RakNet::RakString::Initialize(void)
+{
+	kleiRakStringPoolMutex = new SimpleMutex;
+}
+void RakNet::RakString::Finalize(void)
+{
+	if (kleiRakStringPoolMutex)
+		delete kleiRakStringPoolMutex;
+	kleiRakStringPoolMutex = 0;
+}
+
 SimpleMutex& GetPoolMutex(void)
 {
-	static SimpleMutex poolMutex;
-	return poolMutex;
+	return *kleiRakStringPoolMutex;
 }
 
 int RakNet::RakString::RakStringComp( RakString const &key, RakString const &data )
@@ -72,15 +84,27 @@ RakString::RakString(unsigned char input)
 	str[1]=0;
 	Assign(str);
 }
-RakString::RakString(const unsigned char *format, ...){
+RakString::RakString(const unsigned char *input)
+{
+	Assign((const char*) input);
+}
+RakString::RakString(const char *input)
+{
+	Assign(input);
+}
+RakStringF::RakStringF(const unsigned char *format, ...)
+{
 	va_list ap;
 	va_start(ap, format);
 	Assign((const char*) format,ap);
+	va_end(ap);
 }
-RakString::RakString(const char *format, ...){
+RakStringF::RakStringF(const char *format, ...)
+{
 	va_list ap;
 	va_start(ap, format);
 	Assign(format,ap);
+	va_end(ap);
 }
 RakString::RakString( const RakString & rhs)
 {
@@ -675,11 +699,9 @@ void RakString::TerminateAtFirstCharacter(char c)
 	{
 		if (sharedString->c_str[i]==c)
 		{
-			if (i > 0)
-			{
-				Clone();
-				sharedString->c_str[i]=0;
-			}
+			Clone();
+			sharedString->c_str[i]=0;
+			break;
 		}
 	}
 }

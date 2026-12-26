@@ -23,6 +23,7 @@
 
 #else
 #include <unistd.h>
+#include <stdlib.h>
 #endif
 
 // #if defined(new)
@@ -1054,7 +1055,7 @@ void RakPeer::Shutdown( unsigned int blockDuration, unsigned char orderingChanne
 		{
 			// remoteSystemList in user thread
 			if (remoteSystemList[i].isActive)
-				NotifyAndFlagForShutdown(remoteSystemList[i].systemAddress, false, orderingChannel, disconnectionNotificationPriority);
+				NotifyAndFlagForShutdown(remoteSystemList[i].systemAddress, false, orderingChannel, disconnectionNotificationPriority, ID_DISCONNECTION_NOTIFICATION);
 		}
 
 		time = RakNet::GetTimeMS();
@@ -1579,7 +1580,13 @@ Packet* RakPeer::Receive( void )
 				packet=0;
 				break;
 			}
+			else if (pluginResult==RR_STOP_PROCESSING_AND_RETURN)
+			{
+				return 0;
+			}
 		}
+		if (packet == 0)
+			continue;
 
 		for (i=0; i < pluginListNTS.Size(); i++)
 		{
@@ -1594,6 +1601,10 @@ Packet* RakPeer::Receive( void )
 			{
 				packet=0;
 				break;
+			}
+			else if (pluginResult==RR_STOP_PROCESSING_AND_RETURN)
+			{
+				return 0;
 			}
 		}
 	
@@ -1649,33 +1660,45 @@ unsigned int RakPeer::GetMaximumNumberOfPeers( void ) const
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 void RakPeer::CloseConnection( const AddressOrGUID target, bool sendDisconnectionNotification, unsigned char orderingChannel, PacketPriority disconnectionNotificationPriority )
 {
-	/*
-	// This only be called from the user thread, for the user shutting down.
-	// From the network thread, this should occur because of ID_DISCONNECTION_NOTIFICATION and ID_CONNECTION_LOST
-	unsigned j;
-	for (j=0; j < messageHandlerList.Size(); j++)
-	{
-		messageHandlerList[j]->OnClosedConnection(
-			target.systemAddress==UNASSIGNED_SYSTEM_ADDRESS ? GetSystemAddressFromGuid(target.rakNetGuid) : target.systemAddress,
-			target.rakNetGuid==UNASSIGNED_RAKNET_GUID ? GetGuidFromSystemAddress(target.systemAddress) : target.rakNetGuid,
-			LCR_CLOSED_BY_USER);
-	}
-	*/
+	unsigned char reason = ID_DISCONNECTION_NOTIFICATION;
+	CloseConnectionInternal(target, sendDisconnectionNotification, false, orderingChannel, disconnectionNotificationPriority, reason);
 
-	CloseConnectionInternal(target, sendDisconnectionNotification, false, orderingChannel, disconnectionNotificationPriority);
-
-	// 12/14/09 Return ID_CONNECTION_LOST when calling CloseConnection with sendDisconnectionNotification==false, elsewise it is never returned
-	if (sendDisconnectionNotification==false && GetConnectionState(target)==IS_CONNECTED)
+	if (sendDisconnectionNotification==false && GetConnectionState(AddressOrGUID(target))==IS_CONNECTED)
 	{
-		Packet *packet=AllocPacket(sizeof( char ), _FILE_AND_LINE_);
-		packet->data[ 0 ] = ID_CONNECTION_LOST; // DeadConnection
-		packet->guid = target.rakNetGuid==UNASSIGNED_RAKNET_GUID ? GetGuidFromSystemAddress(target.systemAddress) : target.rakNetGuid;
-		packet->systemAddress = target.systemAddress==UNASSIGNED_SYSTEM_ADDRESS ? GetSystemAddressFromGuid(target.rakNetGuid) : target.systemAddress;
-		packet->systemAddress.systemIndex = (SystemIndex) GetIndexFromSystemAddress(packet->systemAddress);
-		packet->guid.systemIndex=packet->systemAddress.systemIndex;
-		packet->wasGeneratedLocally=true; // else processed twice
-		AddPacketToProducer(packet);
+		reason = ID_CONNECTION_LOST;
+		PushNotificationToProducer(AddressOrGUID(target), reason);
 	}
+}
+
+void RakPeer::CloseConnectionWithReason( const AddressOrGUID target, const unsigned char &reason, bool sendDisconnectionNotification )
+{
+	ConnectionState state = GetConnectionState(AddressOrGUID(target));
+	CloseConnectionInternal(target, true, sendDisconnectionNotification, 0, IMMEDIATE_PRIORITY, reason);
+	if (state == IS_CONNECTED)
+		PushNotificationToProducer(AddressOrGUID(target), reason);
+}
+
+void RakPeer::PushNotificationToProducer( const AddressOrGUID target, const unsigned char &reason )
+{
+	Packet *packet = AllocPacket(sizeof(unsigned char), _FILE_AND_LINE_);
+	if (packet == 0)
+		return;
+	packet->length = 1;
+	packet->bitSize = 8;
+	packet->deleteData = true;
+	packet->data[0] = reason;
+	if (target.rakNetGuid != UNASSIGNED_RAKNET_GUID)
+		packet->guid = target.rakNetGuid;
+	else
+		packet->guid = GetGuidFromSystemAddress(target.systemAddress);
+	if (target.systemAddress != UNASSIGNED_SYSTEM_ADDRESS)
+		packet->systemAddress = target.systemAddress;
+	else
+		packet->systemAddress = GetSystemAddressFromGuid(target.rakNetGuid);
+	packet->wasGeneratedLocally = true;
+	packet->systemAddress.systemIndex = (SystemIndex) GetIndexFromSystemAddress(packet->systemAddress);
+	packet->guid.systemIndex = packet->systemAddress.systemIndex;
+	AddPacketToProducer(packet);
 }
 
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -2087,7 +2110,7 @@ void RakPeer::Ping( const SystemAddress target )
 // onlyReplyOnAcceptingConnections: Only request a reply if the remote system has open connections
 // connectionSocketIndex Index into the array of socket descriptors passed to socketDescriptors in RakPeer::Startup() to send on.
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-bool RakPeer::Ping( const char* host, unsigned short remotePort, bool onlyReplyOnAcceptingConnections, unsigned connectionSocketIndex )
+bool RakPeer::Ping( const char* host, unsigned short remotePort, bool b1, bool b2, unsigned connectionSocketIndex )
 {
 	if ( host == 0 )
 		return false;
@@ -2095,11 +2118,8 @@ bool RakPeer::Ping( const char* host, unsigned short remotePort, bool onlyReplyO
 	// If this assert hits then Startup wasn't called or the call failed.
 	RakAssert(connectionSocketIndex < socketList.Size());
 
-//	if ( IsActive() == false )
-//		return;
-
 	RakNet::BitStream bitStream( sizeof(unsigned char) + sizeof(RakNet::Time) );
-	if ( onlyReplyOnAcceptingConnections )
+	if ( b1 )
 		bitStream.Write((MessageID)ID_UNCONNECTED_PING_OPEN_CONNECTIONS);
 	else
 		bitStream.Write((MessageID)ID_UNCONNECTED_PING);
@@ -2110,31 +2130,28 @@ bool RakPeer::Ping( const char* host, unsigned short remotePort, bool onlyReplyO
 
 	bitStream.Write(GetMyGUID());
 
-	// No timestamp for 255.255.255.255
+	if (b2)
+		bitStream.Write1();
+	else
+		bitStream.Write0();
+
 	unsigned int realIndex = GetRakNetSocketFromUserConnectionSocketIndex(connectionSocketIndex);
-	/*
-
-	SystemAddress systemAddress;
-	systemAddress.FromStringExplicitPort(host,remotePort, socketList[realIndex]->GetBoundAddress().GetIPVersion());
-	systemAddress.FixForIPVersion(socketList[realIndex]->GetBoundAddress());
-
-	unsigned i;
-	for (i=0; i < pluginListNTS.Size(); i++)
-		pluginListNTS[i]->OnDirectSocketSend((const char*)bitStream.GetData(), bitStream.GetNumberOfBitsUsed(), systemAddress);
-	SocketLayer::SendTo( socketList[realIndex], (const char*)bitStream.GetData(), (int) bitStream.GetNumberOfBytesUsed(), systemAddress, _FILE_AND_LINE_ );
-	*/
-
 	RNS2_SendParameters bsp;
-	bsp.data = (char*) bitStream.GetData() ;
+	bsp.data = (char*) bitStream.GetData();
 	bsp.length = bitStream.GetNumberOfBytesUsed();
-	bsp.systemAddress.FromStringExplicitPort(host,remotePort, socketList[realIndex]->GetBoundAddress().GetIPVersion());
-	if (bsp.systemAddress==UNASSIGNED_SYSTEM_ADDRESS)
+	if (realIndex >= socketList.Size())
 		return false;
-	bsp.systemAddress.FixForIPVersion(socketList[realIndex]->GetBoundAddress());
-	unsigned i;
+	RakNetSocket2 *socket = socketList[realIndex];
+	if (socket == 0)
+		return false;
+	bsp.systemAddress.FromStringExplicitPort(host, remotePort, socket->GetBoundAddress().GetIPVersion());
+	if (bsp.systemAddress == UNASSIGNED_SYSTEM_ADDRESS)
+		return false;
+	bsp.systemAddress.FixForIPVersion(socket->GetBoundAddress());
+	unsigned int i;
 	for (i=0; i < pluginListNTS.Size(); i++)
 		pluginListNTS[i]->OnDirectSocketSend((const char*)bitStream.GetData(), bitStream.GetNumberOfBitsUsed(), bsp.systemAddress);
-	socketList[realIndex]->Send(&bsp, _FILE_AND_LINE_);
+	socket->Send(&bsp, _FILE_AND_LINE_);
 
 	return true;
 }
@@ -3265,65 +3282,26 @@ bool RakPeer::GenerateConnectionRequestChallenge(RequestedConnectionStruct *rcs,
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 ConnectionAttemptResult RakPeer::SendConnectionRequest( const char* host, unsigned short remotePort, const char *passwordData, int passwordDataLength, PublicKey *publicKey, unsigned connectionSocketIndex, unsigned int extraData, unsigned sendConnectionAttemptCount, unsigned timeBetweenSendConnectionAttemptsMS, RakNet::TimeMS timeoutTime )
 {
-	RakAssert(passwordDataLength <= 256);
-	RakAssert(remotePort!=0);
-	SystemAddress systemAddress;
-	if (!systemAddress.FromStringExplicitPort(host,remotePort,socketList[connectionSocketIndex]->GetBoundAddress().GetIPVersion()))
-		return CANNOT_RESOLVE_DOMAIN_NAME;
-
-	// Already connected?
-	if (GetRemoteSystemFromSystemAddress(systemAddress, false, true))
-		return ALREADY_CONNECTED_TO_ENDPOINT;
-
-	//RequestedConnectionStruct *rcs = (RequestedConnectionStruct *) rakMalloc_Ex(sizeof(RequestedConnectionStruct), _FILE_AND_LINE_);
-	RequestedConnectionStruct *rcs = RakNet::OP_NEW<RequestedConnectionStruct>(_FILE_AND_LINE_);
-
-	rcs->systemAddress=systemAddress;
-	rcs->nextRequestTime=RakNet::GetTimeMS();
-	rcs->requestsMade=0;
-	rcs->data=0;
-	rcs->socket=0;
-	rcs->extraData=extraData;
-	rcs->socketIndex=connectionSocketIndex;
-	rcs->actionToTake=RequestedConnectionStruct::CONNECT;
-	rcs->sendConnectionAttemptCount=sendConnectionAttemptCount;
-	rcs->timeBetweenSendConnectionAttemptsMS=timeBetweenSendConnectionAttemptsMS;
-	memcpy(rcs->outgoingPassword, passwordData, passwordDataLength);
-	rcs->outgoingPasswordLength=(unsigned char) passwordDataLength;
-	rcs->timeoutTime=timeoutTime;
-
-#if LIBCAT_SECURITY==1
-	CAT_AUDIT_PRINTF("AUDIT: In SendConnectionRequest()\n");
-	if (!GenerateConnectionRequestChallenge(rcs,publicKey))
-		return SECURITY_INITIALIZATION_FAILED;
-#else
-	(void) publicKey;
-#endif
-
-	// Return false if already pending, else push on queue
-	unsigned int i=0;
-	requestedConnectionQueueMutex.Lock();
-	for (; i < requestedConnectionQueue.Size(); i++)
-	{
-		if (requestedConnectionQueue[i]->systemAddress==systemAddress)
-		{
-			requestedConnectionQueueMutex.Unlock();
-			// Not necessary
-			//RakNet::OP_DELETE(rcs->client_handshake,_FILE_AND_LINE_);
-			RakNet::OP_DELETE(rcs,_FILE_AND_LINE_);
-			return CONNECTION_ATTEMPT_ALREADY_IN_PROGRESS;
-		}
-	}
-	requestedConnectionQueue.Push(rcs, _FILE_AND_LINE_ );
-	requestedConnectionQueueMutex.Unlock();
-
-	return CONNECTION_ATTEMPT_STARTED;
+	return _InternalSendConnectionRequest( host, remotePort, passwordData, passwordDataLength, publicKey, connectionSocketIndex, extraData, sendConnectionAttemptCount, timeBetweenSendConnectionAttemptsMS, timeoutTime, 0 );
 }
 ConnectionAttemptResult RakPeer::SendConnectionRequest( const char* host, unsigned short remotePort, const char *passwordData, int passwordDataLength, PublicKey *publicKey, unsigned connectionSocketIndex, unsigned int extraData, unsigned sendConnectionAttemptCount, unsigned timeBetweenSendConnectionAttemptsMS, RakNet::TimeMS timeoutTime, RakNetSocket2* socket )
 {
+	return _InternalSendConnectionRequest( host, remotePort, passwordData, passwordDataLength, publicKey, connectionSocketIndex, extraData, sendConnectionAttemptCount, timeBetweenSendConnectionAttemptsMS, timeoutTime, socket );
+}
+ConnectionAttemptResult RakPeer::_InternalSendConnectionRequest( const char* host, unsigned short remotePort, const char *passwordData, int passwordDataLength, PublicKey *publicKey, unsigned connectionSocketIndex, unsigned int extraData, unsigned sendConnectionAttemptCount, unsigned timeBetweenSendConnectionAttemptsMS, RakNet::TimeMS timeoutTime, RakNetSocket2* socket )
+{
 	RakAssert(passwordDataLength <= 256);
 	SystemAddress systemAddress;
-	systemAddress.FromStringExplicitPort(host,remotePort);
+	if (socket != 0)
+	{
+		if (!systemAddress.FromStringExplicitPort(host, remotePort, socket->GetBoundAddress().GetIPVersion()))
+			return CANNOT_RESOLVE_DOMAIN_NAME;
+	}
+	else
+	{
+		if (!systemAddress.FromStringExplicitPort(host, remotePort, 0))
+			return CANNOT_RESOLVE_DOMAIN_NAME;
+	}
 
 	// Already connected?
 	if (GetRemoteSystemFromSystemAddress(systemAddress, false, true))
@@ -3362,8 +3340,6 @@ ConnectionAttemptResult RakPeer::SendConnectionRequest( const char* host, unsign
 		if (requestedConnectionQueue[i]->systemAddress==systemAddress)
 		{
 			requestedConnectionQueueMutex.Unlock();
-			// Not necessary
-			//RakNet::OP_DELETE(rcs->client_handshake,_FILE_AND_LINE_);
 			RakNet::OP_DELETE(rcs,_FILE_AND_LINE_);
 			return CONNECTION_ATTEMPT_ALREADY_IN_PROGRESS;
 		}
@@ -3554,10 +3530,10 @@ void RakPeer::OnConnectionRequest( RakPeer::RemoteSystemStruct *remoteSystem, Ra
 }
 
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-void RakPeer::NotifyAndFlagForShutdown( const SystemAddress systemAddress, bool performImmediate, unsigned char orderingChannel, PacketPriority disconnectionNotificationPriority )
+void RakPeer::NotifyAndFlagForShutdown( const SystemAddress systemAddress, bool performImmediate, unsigned char orderingChannel, PacketPriority disconnectionNotificationPriority, unsigned char notificationReason )
 {
 	RakNet::BitStream temp( sizeof(unsigned char) );
-	temp.Write( (MessageID)ID_DISCONNECTION_NOTIFICATION );
+	temp.Write( (MessageID)notificationReason );
 	if (performImmediate)
 	{
 		SendImmediate((char*)temp.GetData(), temp.GetNumberOfBitsUsed(), disconnectionNotificationPriority, RELIABLE_ORDERED, orderingChannel, systemAddress, false, false, RakNet::GetTimeUS(), 0);
@@ -4114,7 +4090,7 @@ void RakPeer::PingInternal( const SystemAddress target, bool performImmediate, P
 		Send( &bitStream, IMMEDIATE_PRIORITY, reliability, 0, target, false );
 }
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-void RakPeer::CloseConnectionInternal( const AddressOrGUID& systemIdentifier, bool sendDisconnectionNotification, bool performImmediate, unsigned char orderingChannel, PacketPriority disconnectionNotificationPriority )
+void RakPeer::CloseConnectionInternal( const AddressOrGUID& systemIdentifier, bool sendDisconnectionNotification, bool performImmediate, unsigned char orderingChannel, PacketPriority disconnectionNotificationPriority, const unsigned char &notificationReason )
 {
 #ifdef _DEBUG
 	RakAssert(orderingChannel < 32);
@@ -4141,7 +4117,7 @@ void RakPeer::CloseConnectionInternal( const AddressOrGUID& systemIdentifier, bo
 
 	if (sendDisconnectionNotification)
 	{
-		NotifyAndFlagForShutdown(target, performImmediate, orderingChannel, disconnectionNotificationPriority);
+		NotifyAndFlagForShutdown(target, performImmediate, orderingChannel, disconnectionNotificationPriority, notificationReason);
 	}
 	else
 	{
@@ -4515,6 +4491,12 @@ uint64_t RakPeerInterface::Get64BitUniqueRandomNumber(void)
 	}
 	return g;
 
+#elif defined(ANDROID) || defined(__APPLE__)
+	uint32_t random = ((uint32_t) rand() << 16) ^ (uint32_t) rand();
+	struct timeval tv;
+	gettimeofday(&tv, NULL);
+	int64_t timePart = (int64_t) tv.tv_usec + (int64_t) tv.tv_sec * 1000000;
+	return ((uint64_t) random << 32) ^ (uint64_t) timePart;
 #else
 	struct timeval tv;
 	gettimeofday(&tv, NULL);
@@ -5598,6 +5580,18 @@ bool RakPeer::RunUpdateCycle(BitStream &updateBitStream )
 					ProcessNetworkPacket( sender, dataOut, len, this, socketList[0], RakNet::GetTimeUS(), updateBitStream );
 			} while (len>0);
 		}
+	#elif defined(__APPLE__)
+		if (socketList[0]->GetSocketType()==RNS2T_WINDOWS && ((RNS2_Generic*)socketList[0])->GetSocketLayerOverride())
+		{
+			int len;
+			SystemAddress sender;
+			char dataOut[ MAXIMUM_MTU_SIZE ];
+			do {
+				len = ((RNS2_Generic*)socketList[0])->GetSocketLayerOverride()->RakNetRecvFrom(dataOut,&sender,true);
+				if (len>0)
+					ProcessNetworkPacket( sender, dataOut, len, this, socketList[0], RakNet::GetTimeUS(), updateBitStream );
+			} while (len>0);
+		}
 	#endif
 
 //	unsigned int socketListIndex;
@@ -5641,7 +5635,7 @@ bool RakPeer::RunUpdateCycle(BitStream &updateBitStream )
 		}
 		else if (bcs->command==BufferedCommandStruct::BCS_CLOSE_CONNECTION)
 		{
-			CloseConnectionInternal(bcs->systemIdentifier, false, true, bcs->orderingChannel, bcs->priority);
+			CloseConnectionInternal(bcs->systemIdentifier, false, true, bcs->orderingChannel, bcs->priority, ID_DISCONNECTION_NOTIFICATION);
 		}
 		else if (bcs->command==BufferedCommandStruct::BCS_CHANGE_SYSTEM_ADDRESS)
 		{
@@ -5916,7 +5910,7 @@ bool RakPeer::RunUpdateCycle(BitStream &updateBitStream )
 #ifdef _DO_PRINTF
 				RAKNET_DEBUG_PRINTF("Connection dropped for player %i:%i\n", systemAddress);
 #endif
-				CloseConnectionInternal( systemAddress, false, true, 0, LOW_PRIORITY );
+				CloseConnectionInternal( systemAddress, false, true, 0, LOW_PRIORITY, ID_DISCONNECTION_NOTIFICATION );
 				continue;
 			}
 
@@ -5961,7 +5955,7 @@ bool RakPeer::RunUpdateCycle(BitStream &updateBitStream )
 					}
 					else
 					{
-						CloseConnectionInternal( systemAddress, false, true, 0, LOW_PRIORITY );
+						CloseConnectionInternal( systemAddress, false, true, 0, LOW_PRIORITY, ID_DISCONNECTION_NOTIFICATION );
 #ifdef _DO_PRINTF
 						RAKNET_DEBUG_PRINTF("Temporarily banning %i:%i for sending nonsense data\n", systemAddress);
 #endif

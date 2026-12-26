@@ -1266,7 +1266,7 @@ bool ReliabilityLayer::HandleSocketReceiveFromConnectedPlayer(
 					bitStream.Read(receivedPacketNumber);
 					bitStream.Read(streamNumber);
 					bitStream.Read(reliability);
-					if (packetId==ID_USER_PACKET_ENUM+1)
+					if (packetId==ID_PACKET_ENUM_SIZE+1)
 					{
 
 						if (reliability==UNRELIABLE_SEQUENCED)
@@ -1292,13 +1292,13 @@ bool ReliabilityLayer::HandleSocketReceiveFromConnectedPlayer(
 								// Expected or highest known value
 
 #ifdef PRINT_TO_FILE_RELIABLE_ORDERED_TEST
-								if (packetId==ID_USER_PACKET_ENUM+1 && fp)
+								if (packetId==ID_PACKET_ENUM_SIZE+1 && fp)
 								{
 									fprintf(fp, "Returning %i, %s by fallthrough. OI=%i. SI=%i.\n", receivedPacketNumber, type, internalPacket->orderingIndex.val, internalPacket->sequencingIndex);
 									fflush(fp);
 								}
 
-								if (packetId==ID_USER_PACKET_ENUM+1)
+								if (packetId==ID_PACKET_ENUM_SIZE+1)
 								{
 									if (receivedPacketNumber<packetNumber)
 									{
@@ -1321,7 +1321,7 @@ bool ReliabilityLayer::HandleSocketReceiveFromConnectedPlayer(
 							else
 							{
 #ifdef PRINT_TO_FILE_RELIABLE_ORDERED_TEST
-								if (packetId==ID_USER_PACKET_ENUM+1 && fp)
+								if (packetId==ID_PACKET_ENUM_SIZE+1 && fp)
 								{
 								fprintf(fp, "Discarding %i, %s late sequenced. OI=%i. SI=%i.\n", receivedPacketNumber, type, internalPacket->orderingIndex.val, internalPacket->sequencingIndex);
 								fflush(fp);
@@ -1347,7 +1347,7 @@ bool ReliabilityLayer::HandleSocketReceiveFromConnectedPlayer(
 							outputQueue.Push( internalPacket, _FILE_AND_LINE_  );
 
 #ifdef PRINT_TO_FILE_RELIABLE_ORDERED_TEST
-							if (packetId==ID_USER_PACKET_ENUM+1 && fp)
+							if (packetId==ID_PACKET_ENUM_SIZE+1 && fp)
 							{
 								fprintf(fp, "outputting immediate %i, %s. OI=%i. SI=%i.", receivedPacketNumber, type, internalPacket->orderingIndex.val, internalPacket->sequencingIndex);
 								if (orderingHeaps[internalPacket->orderingChannel].Size()==0)
@@ -1357,7 +1357,7 @@ bool ReliabilityLayer::HandleSocketReceiveFromConnectedPlayer(
 
 								if (receivedPacketNumber<packetNumber)
 								{
-									if (packetId==ID_USER_PACKET_ENUM+1 && fp)
+									if (packetId==ID_PACKET_ENUM_SIZE+1 && fp)
 									{
 										fprintf(fp, "Out of order packet arrived! Expecting %i got %i\n", receivedPacketNumber, packetNumber);
 										fflush(fp);
@@ -1392,14 +1392,14 @@ bool ReliabilityLayer::HandleSocketReceiveFromConnectedPlayer(
 								else if (reliability==RELIABLE_ORDERED)
 									type="RELIABLE_ORDERED";
 
-								if (packetId==ID_USER_PACKET_ENUM+1 && fp)
+								if (packetId==ID_PACKET_ENUM_SIZE+1 && fp)
 								{
 									fprintf(fp, "Heap pop %i, %s. OI=%i. SI=%i.\n", receivedPacketNumber, type, internalPacket->orderingIndex.val, internalPacket->sequencingIndex);
 									fflush(fp);
 
 									if (receivedPacketNumber<packetNumber)
 									{
-										if (packetId==ID_USER_PACKET_ENUM+1 && fp)
+										if (packetId==ID_PACKET_ENUM_SIZE+1 && fp)
 										{
 											fprintf(fp, "Out of order packet from heap! Expecting %i got %i\n", receivedPacketNumber, packetNumber);
 											fflush(fp);
@@ -1446,7 +1446,7 @@ bool ReliabilityLayer::HandleSocketReceiveFromConnectedPlayer(
 						orderingHeaps[internalPacket->orderingChannel].Push(weight, internalPacket, _FILE_AND_LINE_);
 
 #ifdef PRINT_TO_FILE_RELIABLE_ORDERED_TEST
-						if (packetId==ID_USER_PACKET_ENUM+1 && fp)
+						if (packetId==ID_PACKET_ENUM_SIZE+1 && fp)
 						{
 						fprintf(fp, "Heap push %i, %s, weight=%" PRINTF_64_BIT_MODIFIER "u. OI=%i. waiting on %i. SI=%i.\n", receivedPacketNumber, type, weight, internalPacket->orderingIndex.val, orderedReadIndex[internalPacket->orderingChannel].val, internalPacket->sequencingIndex);
 						fflush(fp);
